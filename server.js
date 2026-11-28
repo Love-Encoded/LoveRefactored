@@ -2701,6 +2701,29 @@ function saveLorebook(book) {
   fs.writeFileSync(path.join(LOREBOOK_DIR, `${book.id}.json`), JSON.stringify(book, null, 2));
 }
 
+// lore_fired_v1 — remember when each lorebook entry last fired (data/lorebook_stats.json).
+// Kept out of the lorebook files so a chat turn never rewrites a book that is being edited.
+const LORE_STATS_FILE = path.join(DATA_DIR, 'lorebook_stats.json');
+let loreStats = null;
+let loreStatsTimer = null;
+function loadLoreStats() {
+  if (loreStats) return loreStats;
+  try { loreStats = JSON.parse(fs.readFileSync(LORE_STATS_FILE, 'utf8')) || {}; } catch (e) { loreStats = {}; }
+  return loreStats;
+}
+function noteLoreFired(entryId, companionName) {
+  if (!entryId) return;
+  const stats = loadLoreStats();
+  const row = stats[entryId] || (stats[entryId] = { n: 0, last: 0, by: '' });
+  row.n += 1;
+  row.last = Date.now();
+  row.by = String(companionName || '');
+  clearTimeout(loreStatsTimer);
+  loreStatsTimer = setTimeout(() => {
+    fs.writeFile(LORE_STATS_FILE, JSON.stringify(stats), err => { if (err) console.warn('lore stats save failed:', err.message); });
+  }, 5000);
+}
+app.get('/api/lorebook-stats', (req, res) => { res.json(loadLoreStats()); });
 require('./routes/lorebooks')(app, {
   fs,
   path,
@@ -4499,6 +4522,7 @@ function getMatchingLore(message, companionName, options = {}) {
         );
         if (accepted) {
           seenHashes.add(entryHash);
+          noteLoreFired(entry.id, companionName);
         }
       }
     }

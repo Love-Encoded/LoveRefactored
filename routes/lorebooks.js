@@ -82,6 +82,9 @@ function registerLorebookRoutes(app, deps) {
     if (!book) return res.status(404).json({ error: 'Lorebook not found' });
 
     const allowed = ['name', 'type', 'description', 'companions', 'enabled', 'prompt'];
+    // lore_shelf_v1 — a book's colour and the collection it sits in on the shelf
+    if (req.body.hue !== undefined) book.hue = /^#[0-9a-fA-F]{6}$/.test(String(req.body.hue)) ? String(req.body.hue) : '';
+    if (req.body.collection !== undefined) book.collection = String(req.body.collection || '').trim().slice(0, 60);
     for (const key of allowed) {
       if (req.body[key] !== undefined) book[key] = req.body[key];
     }

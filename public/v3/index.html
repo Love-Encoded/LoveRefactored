@@ -1309,6 +1309,23 @@ button.m-stat:hover{background:var(--lamp-hi);border-color:var(--line-lit)}
 .book.world .spine{background:var(--me)}
 .book.off{opacity:.5}
 .book.off .spine{background:var(--ink-3)}
+/* lore_icons_v1: one icon per book kind, drawn from /icons/*.svg and tinted with the book's colour */
+.book{grid-template-columns:3px 18px 1fr auto}
+.book .ico{width:18px;height:18px;display:block;background:var(--bk,var(--violet));-webkit-mask:var(--ico) center/contain no-repeat;mask:var(--ico) center/contain no-repeat}
+.book.rel .ico{background:var(--bk,var(--who))}
+.book.world .ico{background:var(--bk,var(--me))}
+.book.off .ico{background:var(--ink-3)}
+/* lore_collections_v1: collapsible groups on the shelf */
+.shelf .coll{margin-top:var(--s2)}
+.shelf .coll-h{padding-left:2px;border-radius:var(--r-md)}
+.shelf .coll-body{padding:var(--s1) 0 var(--s2)}
+#app.rail-thin .shelf .coll-h,#app.rail-thin .shelf .coll-new{display:flex}
+#app.rail-thin .shelf .coll.shut .coll-body{display:none}
+/* lore_hue_v1: a book's own colour on its spine */
+.book .spine{background:var(--bk,var(--violet))}
+.book.rel .spine{background:var(--bk,var(--who))}
+.book.world .spine{background:var(--bk,var(--me))}
+.book.off .spine{background:var(--ink-3)}
 .book .t{min-width:0}
 .book .t b{display:block;font-size:14px;font-weight:600;color:var(--ink);line-height:1.35}
 .book .t span{display:block;font-size:12px;color:var(--ink-3);line-height:1.45;
@@ -1334,6 +1351,7 @@ button.m-stat:hover{background:var(--lamp-hi);border-color:var(--line-lit)}
 .ent-h .more{font-family:var(--mono);font-size:10px;color:var(--ink-3);flex-shrink:0}
 .ent-h .tw{font-size:9px;color:var(--ink-3);transition:transform .18s;flex-shrink:0;width:11px}
 .ent.open .ent-h .tw{transform:rotate(90deg)}
+.ent.off .ent-h{opacity:.5}
 .ent-body{display:none;padding:0 var(--s4) var(--s4);border-top:1px solid var(--line)}
 .ent.open .ent-body{display:block;padding-top:var(--s4)}
 .kw{display:inline-flex;align-items:center;gap:5px;font-family:var(--mono);font-size:11px;
@@ -3910,6 +3928,19 @@ html.kiosk #kiosk-eye.on{background:var(--live);opacity:1;box-shadow:0 0 10px va
             </select>
             <p class="hint hidden" id="bk-world-hint">A world book is a house. "Who it applies to" is who lives here. Each entry is a place, a pet, or a thing, and can carry a photo. Nothing in a world book is ever injected into chat — it only shapes photos.</p>
           </div>
+          <div class="field">
+            <label>Colour <span class="inh">optional</span></label>
+            <p class="hint">Tints this book's spine and icon on the shelf.</p>
+            <div class="hues" id="bk-hues"></div>
+            <div class="hue-custom" id="bk-spec" style="margin-top:var(--s3)"></div>
+            <button class="btn ghost" id="bk-hue-clear" type="button" style="margin-top:6px">No colour</button>
+          </div>
+          <div class="field">
+            <label for="bk-coll">Collection <span class="inh">optional</span></label>
+            <p class="hint">Groups this book with others on the shelf. Pick one, or type a new name. Empty it to send the book back to Unsorted.</p>
+            <input class="inp" id="bk-coll" placeholder="New collection name…" maxlength="60" style="max-width:520px">
+            <div id="bk-coll-pills" style="display:flex;flex-wrap:wrap;gap:var(--s2);margin-top:var(--s2)"></div>
+          </div>
           <div class="field" id="bk-prompt-field">
             <label for="bk-prompt">Book prompt <span class="inh set">always on</span></label>
             <p class="hint">Injected into the system prompt whenever this book is active — before any keyword matching. This is the part that costs you tokens on every single turn, so it belongs in the cache block, and it is.</p>
@@ -3924,6 +3955,7 @@ html.kiosk #kiosk-eye.on{background:var(--live);opacity:1;box-shadow:0 0 10px va
         <div class="entries">
           <div style="display:flex;align-items:center;gap:var(--s3);margin-bottom:var(--s2)">
             <span class="lbl" style="flex:1">Entries <em style="font-style:normal;color:var(--ink-2)" id="bk-n">0 / 100</em></span>
+            <input class="inp" id="bk-find" placeholder="Search entries" aria-label="Search entries" style="width:auto;flex:0 1 220px;padding:4px 10px;font-size:12px">
             <button class="btn ghost tiny" id="bk-expand">Expand all</button>
             <button class="btn ghost tiny" id="bk-add">+ Add entry</button>
           </div>
@@ -10356,6 +10388,16 @@ document.addEventListener('click',function(e){
    LOREBOOKS (live)
    ═══════════════════════════════════════════════════════════════ */
 var BOOKS=[];
+/* lore_fired_v1: when each entry last fired, from /api/lorebook-stats */
+var LORE_STATS={};
+function loreAgo(ts){
+  var s=Math.max(0,(Date.now()-Number(ts||0))/1000);
+  if(s<90) return 'just now';
+  if(s<3600) return Math.round(s/60)+'m ago';
+  if(s<86400) return Math.round(s/3600)+'h ago';
+  if(s<86400*60) return Math.round(s/86400)+'d ago';
+  return new Date(Number(ts)).toLocaleDateString();
+}
 var curBook=null;
 var loreSaveT=null;
 
@@ -10363,10 +10405,20 @@ function loadBooks(){
   return G.quiet(G.jget('/api/lorebooks'), []).then(function(res){
     BOOKS=Array.isArray(res)?res:[];
     if(G.drawRailCounts) G.drawRailCounts();
-    return BOOKS;
+    return G.quiet(G.jget('/api/lorebook-stats'), {}).then(function(st){
+      LORE_STATS=(st&&typeof st==='object')?st:{};
+      return BOOKS;
+    });
   });
 }
 G.loadLore=function(){ drawBooks(); };
+/* lore_entry_delete_v1: the delete handler lives in another script block — this lets it tell the open book an entry is gone */
+G.loreEntryGone=function(bookId,entryId){
+  if(!curBook||curBook.id!==bookId) return;
+  curBook.entries=(curBook.entries||[]).filter(function(x){return x.id!==entryId;});
+  var bn=$('#bk-n'); if(bn) bn.textContent=curBook.entries.length+' / 100';
+  drawEntries();
+};
 function drawBooks(){
   var box=$('#booklist'); if(!box) return;
   loadBooks().then(function(){
@@ -10376,16 +10428,48 @@ function drawBooks(){
       box.innerHTML='<p class="emptyish">No lorebooks yet.</p>';
       return;
     }
+    /* lore_collections_v1: group the shelf by each book's collection */
+    var shelfOf={}, collNames={};
+    BOOKS.forEach(function(x){ var nm=String(x.collection||'').trim(); if(nm&&!collNames[nm.toLowerCase()]) collNames[nm.toLowerCase()]=nm; });
+    var collKeys=Object.keys(collNames).sort();
+    if(collKeys.length){
+      var shutMap={}; try{ shutMap=JSON.parse(localStorage.getItem('lr.loreShut')||'{}')||{}; }catch(_){ shutMap={}; }
+      collKeys.concat(['']).forEach(function(k){
+        var members=BOOKS.filter(function(x){ return String(x.collection||'').trim().toLowerCase()===k; });
+        if(!members.length) return;
+        var sk=k||'_unsorted';
+        var wrap=document.createElement('div'); wrap.className='coll'+(shutMap[sk]?' shut':'');
+        wrap.innerHTML='<button type="button" class="coll-h"><span class="tw">▾</span><span class="nm2">'+esc(k?collNames[k]:'Unsorted')+'</span><span class="n">'+members.length+'</span></button><div class="coll-body"></div>';
+        $('.coll-h',wrap).addEventListener('click',function(){
+          wrap.classList.toggle('shut');
+          shutMap[sk]=wrap.classList.contains('shut');
+          try{ localStorage.setItem('lr.loreShut',JSON.stringify(shutMap)); }catch(_){}
+        });
+        box.appendChild(wrap);
+        shelfOf[k]=$('.coll-body',wrap);
+      });
+    }
     BOOKS.forEach(function(b){
       var who=(b.companions||[]).filter(Boolean);
       var count=(b.entries||[]).length;
       var sub=(b.type||'storybook')+' · '+count+' '+(count===1?'entry':'entries')+' · '+(who.length?who.join(', '):'everyone');
+      /* lore_dead_entry_v1: count entries that can never fire */
+      var isW=String(b.type||'').toLowerCase()==='world';
+      var dead=(b.entries||[]).filter(function(x){
+        if(x.enabled===false) return false;
+        var k=(Array.isArray(x.keywords)?x.keywords:[]).filter(function(s){return String(s||'').trim();});
+        if(isW) return !k.length&&!x.isDefault;
+        return !k.length||!String(x.prompt||'').trim();
+      }).length;
+      if(dead) sub+=' · ⚠ '+dead+(dead===1?' never fires':' never fire');
       var row=document.createElement('div');
       row.style.cssText='display:flex;align-items:center;gap:var(--s2)';
       var btn=document.createElement('button');
       btn.className='book'+(b.enabled?'':' off')+(String(b.type).toLowerCase()==='relationship'?' rel':'')+(String(b.type).toLowerCase()==='world'?' world':'');
+      if(/^#[0-9a-fA-F]{6}$/.test(b.hue||'')) btn.style.setProperty('--bk',b.hue); /* lore_hue_v1 */
       btn.style.flex='1'; btn.style.minWidth='0';
-      btn.innerHTML='<span class="spine"></span>'+
+      var icoFile=String(b.type).toLowerCase()==='world'?'camera':(String(b.type).toLowerCase()==='relationship'?'heartfilled':'book');
+      btn.innerHTML='<span class="spine"></span><span class="ico" style="--ico:url(/icons/'+icoFile+'.svg)"></span>'+
         '<span class="t"><b>'+esc(b.name)+'</b><span>'+esc(sub)+'</span></span>'+
         '<span class="n">'+(b.enabled ? (count?count+' entries':'empty') : 'off')+'</span>';
       btn.addEventListener('click',function(){ openBook(b); });
@@ -10398,18 +10482,23 @@ function drawBooks(){
       });
       var del=document.createElement('button'); del.className='btn ghost tiny'; del.textContent='Delete'; del.dataset.loreDel=b.id; del.title='Delete this lorebook';
       row.appendChild(btn); row.appendChild(tg); row.appendChild(del);
-      box.appendChild(row);
+      (shelfOf[String(b.collection||'').trim().toLowerCase()]||box).appendChild(row);
     });
   });
 }
 function openBook(b){
   curBook=b;
+  var bf=$('#bk-find'); if(bf) bf.value='';
   $('#lore-shelf').classList.add('hidden');
   $('#lore-book').classList.remove('hidden');
   $('#bk-name').value=b.name||'';
   $('#bk-prompt').value=b.prompt||'';
   var bkt=$('#bk-type'); if(bkt) bkt.value=String(b.type||'storybook').toLowerCase();
   applyBookKind();
+  G.syncHues('#bk-hues',b.hue||''); var bsp=$('#bk-spec'); if(bsp&&bsp._syncSpec&&b.hue) bsp._syncSpec(b.hue); /* lore_hue_v1 */
+  /* lore_collections_v1: fill the collection box and its suggestions */
+  var bc=$('#bk-coll'); if(bc) bc.value=b.collection||'';
+  drawCollPills();
   $('#bk-n').textContent=(b.entries||[]).length+' / 100';
   PICKED.lore=(b.companions||[]).slice();
   mountPickers($('#lore-book'));
@@ -10431,6 +10520,13 @@ function saveBook(patch){
   Object.assign(lorePending.patch,patch);
   clearTimeout(loreSaveT);
   loreSaveT=setTimeout(loreFlush,800);
+}
+/* lore_coll_pills_v1: every existing collection as a tap-to-pick pill under the Collection box */
+function drawCollPills(){
+  var host=$('#bk-coll-pills'); if(!host) return;
+  var seen={}, cur=String((curBook&&curBook.collection)||'').trim().toLowerCase();
+  var names=BOOKS.map(function(x){return String(x.collection||'').trim();}).filter(function(nm){ var k=nm.toLowerCase(); if(!nm||seen[k]) return false; seen[k]=1; return true; }).sort(function(a,b){ return a.toLowerCase()<b.toLowerCase()?-1:1; });
+  host.innerHTML=names.map(function(nm){ return '<button type="button" class="chip" data-coll="'+esc(nm).replace(/"/g,'&quot;')+'" aria-pressed="'+(nm.toLowerCase()===cur?'true':'false')+'">'+esc(nm)+'</button>'; }).join('');
 }
 /* world_books_v1 — world books: places, pets, things, photos (see README → World books) */
 function isWorldBook(){ return !!curBook && String(curBook.type||'').toLowerCase()==='world'; }
@@ -10465,6 +10561,37 @@ function placeStripHTML(files){
 }
 (function(){
   var bn=$('#bk-name'); if(bn) bn.addEventListener('input',function(){ saveBook({name:this.value}); });
+  /* lore_hue_v1: colour picker for the open book */
+  var hueT=null;
+  function setBookHue(h){
+    if(!curBook) return;
+    curBook.hue=h;
+    G.syncHues('#bk-hues',h);
+    clearTimeout(hueT);
+    var id=curBook.id;
+    hueT=setTimeout(function(){ G.quiet(G.jsend('PUT','/api/lorebooks/'+encodeURIComponent(id),{hue:h}),null); },300);
+  }
+  var bkSpec=G.spectrum($('#bk-spec'),'#B44AFF',function(h){ setBookHue(h); });
+  G.buildHues('#bk-hues',function(h){ setBookHue(h); if(bkSpec&&bkSpec._syncSpec) bkSpec._syncSpec(h); });
+  var bhc=$('#bk-hue-clear'); if(bhc) bhc.addEventListener('click',function(){ setBookHue(''); });
+  /* lore_coll_pills_v1: tapping a pill picks that collection; tapping the lit one clears it */
+  var bkp=$('#bk-coll-pills'); if(bkp) bkp.addEventListener('click',function(ev){
+    var p=ev.target.closest('[data-coll]'); if(!p||!curBook) return;
+    var inp=$('#bk-coll'); if(!inp) return;
+    inp.value=(p.getAttribute('aria-pressed')==='true')?'':p.dataset.coll;
+    inp.dispatchEvent(new Event('change'));
+  });
+  /* lore_collections_v1: which collection the open book sits in */
+  var bkc=$('#bk-coll'); if(bkc) bkc.addEventListener('change',function(){
+    if(!curBook) return;
+    var v=this.value.trim().slice(0,60);
+    var want=v.toLowerCase();
+    BOOKS.forEach(function(x){ var nm=String(x.collection||'').trim(); if(x!==curBook&&nm&&nm.toLowerCase()===want) v=nm; });
+    this.value=v;
+    curBook.collection=v;
+    G.quiet(G.jsend('PUT','/api/lorebooks/'+encodeURIComponent(curBook.id),{collection:v}),null);
+    drawCollPills();
+  });
   var bp=$('#bk-prompt'); if(bp) bp.addEventListener('input',function(){ saveBook({prompt:this.value}); });
   var bt=$('#bk-type'); if(bt) bt.addEventListener('change',function(){ saveBook({type:this.value}); applyBookKind(); drawEntries(); });
 })();
@@ -10488,13 +10615,30 @@ function drawEntries(){
     return o.length?o:null;
   }
   entries.forEach(function(e,i){
-    var d=document.createElement('div'); d.className='ent'+(openIds[e.id]?' open':'');
+    var d=document.createElement('div'); d.className='ent'+(openIds[e.id]?' open':'')+(e.enabled===false?' off':'');
+    d.dataset.eid=e.id;
     var kws=Array.isArray(e.keywords)?e.keywords:[];
     var keys=kws.slice(0,3).map(function(k){return '<span class="kw">'+esc(k)+'</span>';}).join('');
     var more=kws.length>3?'<span class="more">+'+(kws.length-3)+'</span>':'';
     var world=isWorldBook(), kind=String(e.kind||'place');
     var title=(world&&e.name)?'<b style="margin-right:var(--s2)">'+esc(e.name)+'</b>':'';
     var flag=(world&&e.isDefault)?'<span class="kw" style="opacity:.6">default</span>':'';
+    /* lore_dead_entry_v1: flag entries that can never fire */
+    var liveKws=kws.filter(function(s){return String(s||'').trim();});
+    var deadWhy='';
+    if(e.enabled!==false){
+      if(world){ if(!liveKws.length&&!e.isDefault) deadWhy='no names'; }
+      else if(!liveKws.length) deadWhy='no keywords';
+      else if(!String(e.prompt||'').trim()) deadWhy='no text';
+    }
+    var deadChip=deadWhy?'<span class="kw dup">⚠ never fires — '+deadWhy+'</span>':'';
+    var deadNote=!deadWhy?'':'<p class="hint" style="margin:0 0 var(--s4);color:var(--warn)">'+(deadWhy==='no text'?'This entry has keywords but no text, so there is nothing to send. Write the text below, or switch it off.':(world?'This entry has no names, so the camera can never match it. Add one below, or switch it off.':'This entry has no keywords, so nothing can ever trigger it. Add one below, or switch it off.'))+'</p>';
+    /* lore_fired_v1: small "last fired" note on the row — chat books only */
+    var fst=LORE_STATS[e.id]||null;
+    var firedTag=(world||deadWhy||e.enabled===false)?'':('<span class="more" style="margin-left:var(--s2)" title="'+(fst?'Last sent to '+esc(fst.by||'someone')+' · '+fst.n+(fst.n===1?' time':' times'):'Has not fired since tracking began')+'">'+(fst?'fired '+loreAgo(fst.last)+' · '+fst.n+'×':'not fired yet')+'</span>');
+    /* lore_entry_toggle_v1: per-entry on/off */
+    if(e.enabled===false) flag+='<span class="kw">off</span>';
+    var onRow='<div style="display:flex;align-items:center;gap:var(--s3);margin-bottom:var(--s4);font-size:12px;color:var(--ink-2)"><button type="button" class="toggle e-on" aria-pressed="'+(e.enabled===false?'false':'true')+'" aria-label="Entry on or off"></button><span>'+(e.enabled===false?'Off — kept in the book, never fires':'On')+'</span></div>';
     var kwLabel=world?'Names it answers to':'Trigger keywords';
     var kwHint=world?'<p class="hint" style="margin:0 0 6px">The first one is its public name — the companion sees it and the studio picker shows it. Lead with the plain noun. A plain word can sit on several entries only if each has a different person who calls it theirs — "bed" on every bedroom is fine, the camera picks whoever is in the photo. The same word on two shared rooms is a coin flip.</p>':'';
     var prLabel=world?'How it looks':'Entry prompt';
@@ -10511,8 +10655,8 @@ function drawEntries(){
       '<p class="hint" style="margin:0 0 6px">The photo is canon — the camera matches its layout, furniture, and surfaces exactly. Empty room, wide, from a corner, even light, no people.</p>'+
       '<div class="facestrip" data-fs-kind="place">'+placeStripHTML(e.refs||[])+'</div>';
     d.innerHTML='<button class="ent-h"><span class="no">'+String(i+1).padStart(2,'0')+'</span>'+
-      '<span class="keys">'+title+(keys||'<span class="kw">no keywords</span>')+more+flag+'</span><span class="tw">▸</span></button>'+
-      '<div class="ent-body">'+worldTop+
+      '<span class="keys">'+title+deadChip+(keys||(deadChip?'':'<span class="kw">no keywords</span>'))+more+flag+'</span>'+firedTag+'<span class="tw">▸</span></button>'+
+      '<div class="ent-body">'+onRow+deadNote+worldTop+
         '<label class="lbl" style="display:block;margin-bottom:6px">'+kwLabel+'</label>'+kwHint+
         '<div class="kwbox">'+kws.map(function(k){
           var dup=isWorldBook()?kwDup(k,e.id):null;
@@ -10524,6 +10668,11 @@ function drawEntries(){
         '<div style="margin-top:var(--s3)"><button class="btn ghost tiny" data-ent-del="'+esc(e.id)+'" data-ent-book="'+esc(curBook.id)+'">Delete entry</button></div>'+
       '</div>';
     $('.ent-h',d).addEventListener('click',function(){ d.classList.toggle('open'); });
+    var eOn=$('.e-on',d); if(eOn) eOn.addEventListener('click',function(){
+      e.enabled=(e.enabled===false);
+      G.quiet(G.jsend('PUT','/api/lorebooks/'+encodeURIComponent(curBook.id)+'/entries/'+encodeURIComponent(e.id),{enabled:e.enabled}),null);
+      drawEntries();
+    });
     var ta=$('textarea',d);
     var t=null;
     ta.addEventListener('input',function(){
@@ -10598,8 +10747,24 @@ function drawEntries(){
       });
     }
     box.appendChild(d);
+    if(!loreFindHit(e)) d.style.display='none';
   });
 }
+/* lore_find_v1: search inside a book — matches name, keywords, and text */
+function loreFindHit(e){
+  var f=$('#bk-find'); var q=f?f.value.trim().toLowerCase():'';
+  if(!q) return true;
+  var hay=[e.name||'',(Array.isArray(e.keywords)?e.keywords:[]).join(' '),e.prompt||''].join(' ').toLowerCase();
+  return hay.indexOf(q)>-1;
+}
+var bkf=$('#bk-find');
+if(bkf) bkf.addEventListener('input',function(){
+  var es=(curBook&&curBook.entries)||[];
+  $$('#entlist .ent').forEach(function(row){
+    var hit=null; es.forEach(function(x){ if(x.id===row.dataset.eid) hit=x; });
+    row.style.display=(hit&&!loreFindHit(hit))?'none':'';
+  });
+});
 var bkb=$('#bk-back');
 if(bkb) bkb.addEventListener('click',function(){
   $('#lore-book').classList.add('hidden'); $('#lore-shelf').classList.remove('hidden');
@@ -13332,7 +13497,7 @@ wire('#asm-payload',function(){ G.stage('payload'); });
 document.addEventListener('click',function(e){
   var del=e.target.closest('[data-lore-del]'), ed=e.target.closest('[data-ent-del]');
   if(del){ var id=del.dataset.loreDel; ask({title:'Delete this lorebook?',body:'Every entry in it goes too.',yes:'Delete',danger:true}).then(function(ok){ if(ok) G.jsend('DELETE','/api/lorebooks/'+enc(id)).then(function(){ G.ok('Lorebook deleted.'); if(G.loadLore) G.loadLore(); }).catch(function(err){ G.fail('Delete failed',err); }); }); }
-  if(ed){ var bid=ed.dataset.entBook, eid=ed.dataset.entDel; G.jsend('DELETE','/api/lorebooks/'+enc(bid)+'/entries/'+enc(eid)).then(function(){ ed.closest('.ent, .entry, li, div').remove(); G.ok('Entry deleted.'); }).catch(function(err){ G.fail('Delete failed',err); }); }
+  if(ed){ var bid=ed.dataset.entBook, eid=ed.dataset.entDel; ask({title:'Delete this entry?',body:'Its keywords and text go with it. This can\'t be undone.',yes:'Delete',danger:true}).then(function(ok){ if(!ok) return; G.jsend('DELETE','/api/lorebooks/'+enc(bid)+'/entries/'+enc(eid)).then(function(){ if(G.loreEntryGone) G.loreEntryGone(bid,eid); else { var row=ed.closest('.ent'); if(row) row.remove(); } G.ok('Entry deleted.'); }).catch(function(err){ G.fail('Delete failed',err); }); }); }
 });
 
 /* ══════════ SMALL BUT REAL ══════════ */
