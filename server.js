@@ -63,6 +63,7 @@ const {
   buildMultiImagePromptUserSmall
 } = require('./lib/image-prompts-small');
 const { resolveScene, buildSettingCanon, applyWriterPlace, settingRefs, settingRefSentence, worldPlaceNames, FACE_REF_CUTOFF } = require('./lib/scene-resolver'); // world_books_v1
+const ears = require('./lib/ears'); // ears_v1 — companions hear music. Gemini is ears only; see lib/ears.js.
 const crypto = require('crypto');
 const readline = require('readline');
 function escapeHtmlServer(str) {
@@ -736,6 +737,10 @@ const DEFAULT_SETTINGS = {
     apiKey: '',
     enabled: false
   },
+  gemini: {          // ears (lib/ears.js) — Settings first, GEMINI_API_KEY env as fallback
+    apiKey: '',
+    earsModel: ''
+  },
   klipy: {
     apiKey: ''
   },
@@ -949,6 +954,42 @@ function getModelForProvider(providerSettings) {
   return providerModel || nestedModel;
 }
 
+// native_ears_v1: can the companion's OWN model take audio input? Only then do we send the clip itself
+// (OpenRouter input_audio part) instead of the Gemini-ears description. Explicit allowlist — add a model
+// here once OpenRouter's models page shows "audio" in its input modalities. One place to edit.
+function providerLikelySupportsAudio(providerSettings) {
+  const provider = String(providerSettings?.provider || '').trim().toLowerCase();
+  const model = getModelForProvider(providerSettings).toLowerCase();
+  if (provider !== 'openrouter' || !model) return false;
+  return /^google\/gemini|^xiaomi\/mimo-v2\.6|^qwen\/qwen3\.8-omni|^thinkingmachines\/inkling|^meta\/muse/.test(model);
+}
+
+// Prepare one audio attachment for a native-audio model. mp3 passes through; everything else goes
+// through ffmpeg. Returns an OpenAI-style content part, or throws — the caller decides what to do.
+async function buildNativeAudioPart(attachment, opts = {}) {
+  const { execFile } = require('child_process');
+  const { promisify } = require('util');
+  const run = promisify(execFile);
+  const stored = path.basename(String(attachment?.url || '').replace(/^\/api\/chat-uploads\//, '').split('?')[0]);
+  if (!stored) throw new Error('audio attachment has no upload url');
+  const srcPath = path.join(CHAT_UPLOADS_DIR, stored);
+  if (!fs.existsSync(srcPath)) throw new Error(`audio file not found: ${stored}`);
+  const ext = path.extname(stored).toLowerCase();
+  let sendPath = srcPath;
+  if (opts.wav) { // some endpoints accept WAV only
+    sendPath = srcPath.replace(/\.[^.]+$/, '') + '.native_ears.wav';
+    if (!fs.existsSync(sendPath)) await run('ffmpeg', ['-y', '-i', srcPath, '-vn', '-ac', '1', '-ar', '16000', '-acodec', 'pcm_s16le', sendPath], { timeout: 120000 });
+  } else if (opts.small) { // providers with a ~10 MB cap get a mono 96k copy
+    sendPath = srcPath.replace(/\.[^.]+$/, '') + '.native_ears_small.mp3';
+    if (!fs.existsSync(sendPath)) await run('ffmpeg', ['-y', '-i', srcPath, '-vn', '-ac', '1', '-acodec', 'libmp3lame', '-b:a', '96k', sendPath], { timeout: 120000 });
+  } else if (ext !== '.mp3') {
+    sendPath = srcPath.replace(/\.[^.]+$/, '') + '.native_ears.mp3';
+    if (!fs.existsSync(sendPath)) await run('ffmpeg', ['-y', '-i', srcPath, '-vn', '-acodec', 'libmp3lame', '-q:a', '4', sendPath], { timeout: 120000 });
+  }
+  const buf = await fs.promises.readFile(sendPath);
+  if (!buf.length) throw new Error(`converted audio is empty: ${path.basename(sendPath)}`);
+  return { type: 'input_audio', input_audio: { data: buf.toString('base64'), format: opts.wav ? 'wav' : 'mp3' } };
+}
 function providerLikelySupportsVision(providerSettings) {
   const provider = String(providerSettings?.provider || '').trim().toLowerCase();
   const model = getModelForProvider(providerSettings).toLowerCase();
@@ -1152,7 +1193,7 @@ function mergeSettingsPayload(current, incoming) {
       out[key] = { ...(current[key] || {}), ...incoming[key] };
     }
   };
-  ['lmstudio', 'openai', 'anthropic', 'openrouter', 'custom', 'memory', 'comfyui', 'fal', 'elevenlabs', 'whisper', 'anam', 'brave', 'weather', 'spotify', 'dalle', 'replicate', 'customImage', 'klipy', 'voiceMemo', 'voiceCall', 'visionImageProcessing', 'imageUnderstanding', 'proactiveDecision', 'proactiveGeneration', 'imagePromptWriter', 'chatBackup', 'telegram', 'v3'].forEach(mergeNested);
+  ['lmstudio', 'openai', 'anthropic', 'openrouter', 'custom', 'memory', 'comfyui', 'fal', 'elevenlabs', 'whisper', 'anam', 'brave', 'gemini', 'weather', 'spotify', 'dalle', 'replicate', 'customImage', 'klipy', 'voiceMemo', 'voiceCall', 'visionImageProcessing', 'imageUnderstanding', 'proactiveDecision', 'proactiveGeneration', 'imagePromptWriter', 'chatBackup', 'telegram', 'v3'].forEach(mergeNested);
   if (incoming.v3 && typeof incoming.v3 === 'object' && !Array.isArray(incoming.v3)) {
     out.v3 = out.v3 || {};
     ['hues', 'galaxyBy', 'galaxy', 'ui'].forEach((sub) => {
@@ -6042,6 +6083,48 @@ app.post('/chat', async (req, res) => {
 
   const canUseNativeVision = providerLikelySupportsVision(companionSettings);
   let chatVisionOpts = {};
+  // ears_v1 + native_ears_v1: audio attachments → YOU HEAR block. 1:1 chat only for now.
+  // Anything the ears listened to (heard / heardError set at upload) counts as audio, whatever the browser labelled it.
+  const audioAttachments = rawAttachments.filter(a => a && (a.type === 'audio' || a.heard || a.heardError));
+  const nativeAudioParts = [];
+  const nativelyHeard = new Set();
+  if (audioAttachments.length > 0 && providerLikelySupportsAudio(companionSettings)) {
+    const earModel = getModelForProvider(companionSettings).toLowerCase();
+    for (const aud of audioAttachments) {
+      try {
+        const t0 = Date.now();
+        const part = await buildNativeAudioPart(aud, { small: /^(qwen\/|meta\/muse)/.test(earModel), wav: /^thinkingmachines\/inkling/.test(earModel) });
+        nativeAudioParts.push(part);
+        nativelyHeard.add(aud);
+        console.log(`🎧 native ears: ${aud.filename} → input_audio ${part.input_audio.format} ${Math.round(part.input_audio.data.length * 0.75 / 1024)}KB (${((Date.now() - t0) / 1000).toFixed(1)}s) for ${earModel}`);
+      } catch (e) {
+        console.error(`🎧 native ears FAILED for ${aud.filename} — falling back to the ears description: ${e.message}`);
+      }
+    }
+  }
+  for (const aud of audioAttachments) {
+    const shownName = String(aud.filename || 'recording');
+    if (nativelyHeard.has(aud)) {
+      systemDynamic += `\n\n[YOU HEAR: ${shownName}]\nA recording was sent to me. It is attached to this message and I am hearing it myself, in the room, right now — the whole thing, start to finish. I respond in my own voice.\n[END YOU HEAR]`;
+      console.log(`🎧 YOU HEAR (native) framing injected for ${companion}: ${shownName}`);
+    } else if (aud.heard) {
+      const { kind, text } = ears.splitKind(aud.heard);
+      if (kind === 'speech') {
+        systemDynamic += `\n\n[YOU HEAR: ${shownName}]\nA voice recording was sent to me. It is playing in the room, right now, and I am here with it. This is what is said and how it sounds:\n\n${text}\n\nI just listened to it, here, together. I respond in my own voice.\n[END YOU HEAR]`;
+      } else {
+        systemDynamic += `\n\n[YOU HEAR: ${shownName}]\nThe song attached to this message is playing in the room, right now, and I am here with it. This is what it sounds like and what is sung:\n\n${text}\n\nI just listened to it, here, together. I react to what is actually in it — the sound and the lines — in my own voice.\n[END YOU HEAR]`;
+      }
+      console.log(`🎧 YOU HEAR injected for ${companion}: ${shownName} (${kind}, ${text.length} chars)`);
+    } else {
+      const why = String(aud.heardError || '');
+      const plain = /no Gemini API key/i.test(why) ? 'the ears are not set up'
+        : /\b503\b|high demand|UNAVAILABLE|overloaded/i.test(why) ? 'the ears were overloaded just now'
+        : /\b429\b|RESOURCE_EXHAUSTED|quota/i.test(why) ? 'the ears hit their limit for now'
+        : 'the ears did not work this time';
+      systemDynamic += `\n\n[ATTACHED AUDIO: ${shownName}]\nA recording was attached, but I couldn't hear it this time — ${plain}. I say so plainly rather than pretending I heard it.\n[END ATTACHED AUDIO]`;
+      console.warn(`🎧 audio attachment without heard text for ${companion}: ${aud.filename} — ${why || 'no description'}`);
+    }
+  }
   if (imageAttachments.length > 0 && !canUseNativeVision) {
     const fallback = await buildImageFallbackContext(imageAttachments, settings, companion, 'chat');
     if (fallback.contextBlock) {
@@ -6085,6 +6168,21 @@ app.post('/chat', async (req, res) => {
     }
   }
 
+  // native_ears_v1: put the audio part(s) on the last user message, beside any image parts.
+  if (nativeAudioParts.length > 0) {
+    const lastMsg = conversationMessages[conversationMessages.length - 1];
+    if (lastMsg && lastMsg.role === 'user') {
+      if (Array.isArray(lastMsg.content)) {
+        lastMsg.content = [...nativeAudioParts, ...lastMsg.content];
+      } else {
+        const textContent = (typeof lastMsg.content === 'string' ? lastMsg.content : (userMessage || '')) || '(sent a recording)';
+        lastMsg.content = [...nativeAudioParts, { type: 'text', text: textContent }];
+      }
+      console.log(`📎 ${nativeAudioParts.length} audio attachment(s) injected natively for last user message`);
+    } else {
+      console.error('🎧 native ears: last message is not a user message — audio part NOT attached (companion got the framing only)');
+    }
+  }
   // Sanitize conversation history: strip image blocks from older messages
   // Images in history are stale base64 blobs that bloat context — only the current
   // message's attachments (injected above) should carry image data.
@@ -6125,7 +6223,7 @@ app.post('/chat', async (req, res) => {
     bufferToTanevan('user', userMessage, settings, companion, userMessageTimestamp || new Date().toISOString());
   }
   if (req.userRole === 'guest' && req.body.isReroll !== true) pushGuestFeed({ companion, username: req.session.username, text: userMessage, sender: 'user' });
-  console.log('📨 Sending ' + conversationMessages.length + ' messages to AI:', JSON.stringify(conversationMessages.slice(-3)));
+  console.log('📨 Sending ' + conversationMessages.length + ' messages to AI:', JSON.stringify(conversationMessages.slice(-3), (k, v) => (k === 'data' && typeof v === 'string' && v.length > 2000) ? `[${v.length} base64 chars]` : v)); // native_ears_v1: never dump a whole song into the log
 
   let llmLog = null;
   let pass2Log = null;
@@ -10963,7 +11061,7 @@ const chatUpload = multer({
   storage: chatUploadStorage,
   limits: { fileSize: 100 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
-    const allowed = /\.(jpg|jpeg|png|gif|webp|pdf|txt|md|docx|mp4|mov|webm|m4v)$/i;
+    const allowed = /\.(jpg|jpeg|png|gif|webp|pdf|txt|md|docx|mp4|mov|webm|m4v|mp3|wav|m4a|ogg|flac)$/i; // ears_v1: audio
     if (allowed.test(path.extname(file.originalname))) cb(null, true);
     else cb(new Error('Unsupported file type'));
   }
@@ -10995,6 +11093,7 @@ app.post('/api/chat-upload', chatUpload.single('file'), async (req, res) => {
   const ext = path.extname(req.file.originalname).toLowerCase();
   const isImage = /\.(jpg|jpeg|png|gif|webp)$/i.test(ext);
   const isVideo = /\.(mp4|mov|webm|m4v)$/i.test(ext);
+  const isAudio = /\.(mp3|wav|m4a|ogg|flac)$/i.test(ext); // ears_v1
   const filename = req.file.filename;
   const url = `/api/chat-uploads/${filename}`;
 
@@ -11002,7 +11101,7 @@ app.post('/api/chat-upload', chatUpload.single('file'), async (req, res) => {
     filename: req.file.originalname,
     storedFilename: filename,
     url,
-    type: isImage ? 'image' : isVideo ? 'video' : 'document',
+    type: isImage ? 'image' : isVideo ? 'video' : isAudio ? 'audio' : 'document',
     size: req.file.size
   };
 
@@ -11086,7 +11185,28 @@ app.post('/api/chat-upload', chatUpload.single('file'), async (req, res) => {
     }
   }
 
-  if (!isImage && !isVideo) {
+  // ears_v1: audio → Gemini ears at upload time. What they heard rides on the attachment as `heard`;
+  // /chat turns it into a YOU HEAR block. A failure never fails the upload.
+  if (isAudio) {
+    if ((getSettings().gemini || {}).earsSkipAtUpload === true) { // ears_skip_at_upload_v1
+      result.heardError = 'ears skipped at upload (gemini.earsSkipAtUpload) — native-audio model expected to hear the clip itself';
+      console.log(`🎧 ears skipped at upload for ${req.file.originalname} (gemini.earsSkipAtUpload=true)`);
+    } else if (!ears.isConfigured()) {
+      result.heardError = 'no Gemini API key — set it under Ears in Settings';
+      console.log('🎧 audio uploaded with no Gemini key — a native-audio model can still hear the clip itself');
+    } else {
+      try {
+        const t0 = Date.now();
+        result.heard = await ears.listenToFile(path.join(CHAT_UPLOADS_DIR, filename));
+        console.log(`🎧 heard ${req.file.originalname} as ${ears.splitKind(result.heard).kind} (${((Date.now() - t0) / 1000).toFixed(1)}s, ${result.heard.length} chars)`);
+      } catch (e) {
+        result.heardError = e.message;
+        console.error(`🎧 ears failed for ${req.file.originalname}:`, e.message);
+      }
+    }
+  }
+
+  if (!isImage && !isVideo && !isAudio) {
     try {
       const filePath = path.join(CHAT_UPLOADS_DIR, filename);
       let extractedText = '';

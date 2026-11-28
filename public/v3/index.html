@@ -3803,6 +3803,12 @@ html.kiosk #kiosk-eye.on{background:var(--live);opacity:1;box-shadow:0 0 10px va
             <div class="cfg-sub">Internet access</div>
             <div class="field"><label for="br-key">Brave Search API key</label><input class="inp" id="br-key" type="password" value="" placeholder="Not set">
               <p class="hint">Free key at <span class="lk">api.search.brave.com</span> — lets companions look up current events.</p></div>
+            <div class="cfg-sub">Ears — hear a song</div>
+            <div class="field"><label for="gm-key">Gemini API key</label><input class="inp" id="gm-key" type="password" value="" placeholder="Not set">
+              <p class="hint">Send a song in chat (🎧) and your companion hears it. Models that take audio on OpenRouter (Gemini and a few others) hear it directly and need no key here. For every other model, add a free key from <span class="lk">aistudio.google.com</span> — Gemini only ever gets the audio, never the chat. Cents per listen.</p></div>
+            <div class="field"><label for="gm-model">Gemini model</label><input class="inp" id="gm-model" value="" placeholder="gemini-3.8-flash">
+              <p class="hint">Leave blank for the default. Only change this if Google renames the Flash model.</p></div>
+
 
             <div class="cfg-sub">Weather awareness</div>
             <div class="set-row"><span class="t"><b>Weather awareness</b><span>Companions know the weather where you are.</span></span><button class="toggle" id="tg-weather" aria-pressed="false"></button></div>
@@ -4960,6 +4966,9 @@ function attHTML(list){
     if(a.type==='video'&&a.url){
       return '<video controls playsinline preload="metadata" src="'+escT(a.url)+'" style="max-width:100%;border-radius:var(--r-sm)"></video>';
     }
+    if(a.type==='audio'&&a.url){ /* ears_v1 */
+      return '<div style="display:flex;flex-direction:column;gap:4px;max-width:100%"><span style="font-size:12px;opacity:.75">🎧 '+escT(a.filename||'song')+'</span><audio controls preload="metadata" src="'+escT(a.url)+'" style="width:100%;min-width:220px"></audio></div>';
+    }
     return '<a class="lbl" href="'+escT(a.url||'#')+'" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid var(--line);border-radius:var(--r-sm);text-decoration:none">'+
       '<svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4 1.8h4.2L11 4.6V12H4z"/><path d="M8.2 1.8v2.8H11"/></svg>'+escT(a.filename||'file')+'</a>';
   }).join('')+'</div>';
@@ -5066,7 +5075,7 @@ LR.drawChat=drawChat;
 /* the server's chat pipeline wants {role, content} — the stored rows are {sender, text} */
 function attNote(m){
   return (Array.isArray(m.attachments)?m.attachments:[]).map(function(a){
-    return a.type==='image'?'\n[User shared an image]':a.type==='video'?('\n[User shared a video: '+(a.filename||'')+']'):('\n[User shared a document: '+(a.filename||'')+']');
+    return a.type==='image'?'\n[User shared an image]':a.type==='video'?('\n[User shared a video: '+(a.filename||'')+']'):a.type==='audio'?('\n[User put a song on: '+(a.filename||'')+']'):('\n[User shared a document: '+(a.filename||'')+']'); /* ears_v1 */
   }).join('');
 }
 function roleHistory(list, n){
@@ -5370,7 +5379,7 @@ LR.plainPaste=function(g){
   /* attach */
   var fileIn=document.createElement('input');
   fileIn.type='file'; fileIn.multiple=true; fileIn.hidden=true;
-  fileIn.accept='image/*,video/*,.pdf,.txt,.md,.docx,.json,.csv';
+  fileIn.accept='image/*,video/*,audio/*,.mp3,.wav,.m4a,.ogg,.flac,.pdf,.txt,.md,.docx,.json,.csv'; /* ears_v1: audio */
   box.appendChild(fileIn);
   fileIn.addEventListener('change',function(){ uploadFiles(this.files); this.value=''; });
   var attach=$('button[title="Attach"]',box);
@@ -11450,6 +11459,8 @@ var APP=[
   {sel:'#sp-id', path:'spotify.clientId'},
   {sel:'#sp-sec', path:'spotify.clientSecret'},
   {sel:'#br-key', path:'brave.apiKey'},
+  {sel:'#gm-key', path:'gemini.apiKey'},
+  {sel:'#gm-model', path:'gemini.earsModel'},
   {sel:'#tg-weather', path:'weather.enabled', type:'toggle'},
   {sel:'#loc-n', path:'weather.locationName'},
   {sel:'#loc-la', path:'weather.latitude'},
