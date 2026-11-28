@@ -53,7 +53,8 @@ For the open 1:1 companion:
 ### 1:1 chat
 
 - Composer: attach files, ask for a selfie, record a **voice memo**, send. Paste is stripped to plain text. Drag-and-drop attachments.
-- **Attachments** — images, short video clips (server extracts key frames + optional Whisper transcript for model context), and documents (PDF, DOCX, text, markdown) with extraction. **Vision** paths send images to the active LLM where supported. When the chat model is not vision-capable, optional **image understanding** runs a dedicated vision pass and injects an observational summary.
+- **Attachments** — images, short video clips (server extracts key frames + optional Whisper transcript for model context), documents (PDF, DOCX, text, markdown) with extraction, and audio (MP3, WAV, M4A, OGG, FLAC) with a player in the thread. **Vision** paths send images to the active LLM where supported. When the chat model is not vision-capable, optional **image understanding** runs a dedicated vision pass and injects an observational summary.
+- **Ears** — 1:1 only, for now. Send a song or a voice recording and the companion hears it. On OpenRouter, models whose id starts with `google/gemini`, `xiaomi/mimo-v2.6`, `qwen/qwen3.8-omni`, `thinkingmachines/inkling`, or `meta/muse` receive the clip itself on the last user message (`input_audio`). Every other model gets a **YOU HEAR** block from a Gemini listen done at upload (`lib/ears.js`). Gemini receives only the audio and a describe-what-you-hear prompt. A listen that fails still keeps the upload; the companion is told, plainly, that they could not hear it this time. **ffmpeg** on PATH converts anything that is not already MP3, makes the smaller mono copy Qwen and Muse need, and makes the WAV Inkling needs. The thread remembers it as `[User put a song on: …]`.
 - Message actions: **copy**, **favourite**, **edit**, **reroll**, **reroll with a note**, **save to journal**, **delete**, and **memories used** (which Tanevan rows were injected for that reply).
 - Favourites persist on the message; hearted lines stay marked in the thread.
 - **Reroll** cuts the thread at that reply and asks again from the same user turn. A note steers the retry. The dropped text stays: the new message keeps every version (up to **12**), and a `‹ 1 · 2 · 3 ›` pager under the bubble chooses which one is showing. Tanevan's buffer is rewritten only for the **last** companion line, and only to the version that is showing. Flipping an older message leaves memory alone. Editing the showing version replaces that slot in the set.
@@ -270,8 +271,10 @@ Tabbed stage, same left-rail pattern as the card.
 | | **Voice & video** | Voice memo provider (`none` / ElevenLabs / Chatterbox / NeuTTS / Fish). Call provider (ElevenLabs Agents / Fish Pipecat), VAD silence, live transcript. ElevenLabs key, Whisper URL + transcribe toggle, Anam key + enable. |
 | The app | **Appearance** | Tint messages with their colour, timestamps, receding action text, reduce motion, density (compact / comfortable / roomy), system colour. |
 | | **Backups** | Scheduled snapshots (interval + retention). **Chat database** (`data/love.db` → `data/backups/`). **Memory databases** (all companion Tanevan DBs → `~/tanevan-data/backups/`). Backup now on either. |
-| | **Integrations** | Mood-eval frequency; Spotify OAuth; Brave Search; **weather awareness** (Open-Meteo, lat/lon, optional location name, no key); **Klipy** GIF key; optional **haptic vest** UI (bridge toggle + card pane — the vest WebSocket / `[touch:]` handler is not wired in this tree); **Telegram** (one bot per companion, your chat id, a secret made on the first bot — no public URL); timezone (from the browser). |
+| | **Integrations** | Mood-eval frequency; Spotify OAuth; Brave Search; **Ears** (Gemini key and model — a companion hears a song; see below); **weather awareness** (Open-Meteo, lat/lon, optional location name, no key); **Klipy** GIF key; optional **haptic vest** UI (bridge toggle + card pane — the vest WebSocket / `[touch:]` handler is not wired in this tree); **Telegram** (one bot per companion, your chat id, a secret made on the first bot — no public URL); timezone (from the browser). |
 | | **Quotes** | Household one-liners for empty states and optional tab-title marquee (never during a call). |
+
+**Ears** (Settings → Integrations): Gemini API key (`settings.gemini.apiKey`, or `GEMINI_API_KEY`) and model (`settings.gemini.earsModel`, or `GEMINI_EARS_MODEL`, default **`gemini-3.8-flash`**). Leave the model blank for the default. OpenRouter models on the audio allowlist hear the file themselves and need no key here. How Gemini listens is `settings.gemini.earsMode` or `GEMINI_EARS_MODE`: **`excerpt`** (default — what it sounds like, with the line or two being sung) or **`whole`** (every word, in order, with the sound written in, and a `KIND:` line of `music` or `speech` that chooses the YOU HEAR wording). `settings.gemini.earsSkipAtUpload: true` skips that listen so a native-audio model is expected to hear the clip itself. Both are read fresh on every listen.
 
 **LLM providers:** LM Studio (local OpenAI-compatible), Anthropic (Claude — large system prompts use **prompt caching**), OpenAI (custom base URL allowed), OpenRouter, or any OpenAI-compatible custom endpoint. Global defaults plus per-companion overrides. Only parameters the chosen provider accepts are sent; **`sendSamplingParams: false`** omits sampling fields entirely (max tokens and stop sequences are always sent).
 
@@ -322,6 +325,10 @@ A **document** (canonical draft, attributed blocks) plus a **green room** (talk 
 ### Lorebooks
 
 Keyword-triggered world context. Each book has an always-on **book prompt** (cached) plus entries (keywords + prompt). Assign to specific companions or the whole house. A book that never fires still costs tokens if its book prompt is on. Collapse entries by default; cap 100 per book. A third kind of book, **World**, is read only by the camera (see below).
+
+- **Shelf** — books group into named **collections** (collapsible; anything ungrouped sits under Unsorted, and which groups are shut is remembered in the browser). A book can have a **colour** (`hue`, `#RRGGBB`) that tints its spine and icon. World books use a camera icon, relationship books a heart, and the rest a book.
+- **Open book** — a colour picker, a collection field (type a name, or tap a pill of one that already exists), and a search box over name, keywords, and text. Each entry has an on/off toggle. An entry that can never fire is flagged: no keywords, no text, or a world entry with no names. Chat books show when an entry last fired and how many times, or that it has not fired yet. Deleting an entry asks first.
+- **When an entry fires** — the count, the time, and which companion go to **`data/lorebook_stats.json`**, kept out of the book file so a chat turn does not rewrite a book you are editing. **`GET /api/lorebook-stats`** serves that. Saving a book also accepts `hue` (a `#RRGGBB` colour, or empty) and `collection` (trimmed, 60 characters).
 
 ### World books (places, pets, things)
 
@@ -788,7 +795,8 @@ LoveRefactored/
 ├── server.js              # Express app: LLM routing, image/voice/proactive
 ├── lib/                   # system-prompt.js, minis.js, image-prompts.js,
 │                          #   image-prompts-small.js (LM Studio prompt writer),
-│                          #   scene-resolver.js (world books), background-schedule.js, lr_settings.py
+│                          #   scene-resolver.js (world books), ears.js (hear a song),
+│                          #   background-schedule.js, lr_settings.py
 ├── auth.example.js        # Copy to auth.js (gitignored) for public hosts
 ├── routes/                # calendar, companions, groups, history-chat,
 │                          #   logs-settings, lorebooks, parlors, persona, spotify,
@@ -808,6 +816,8 @@ LoveRefactored/
 │   ├── recent/            # Scene notes (minis)
 │   ├── briefs/            # Life briefs + .brief_state.json + archive/
 │   ├── voice_messages/
+│   ├── lorebooks/         # keyword and world books (*.json); photos in lorebook_refs/
+│   ├── lorebook_stats.json # when each entry last fired
 │   ├── backups/           # love-*.db snapshots
 │   └── …                  # chat_logs/, journals/, groups/, parlors/, debug-log/, auth/, …
 ├── start.sh / stop.sh
