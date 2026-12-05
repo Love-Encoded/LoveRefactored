@@ -15,11 +15,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: npm ci
+      - name: npm install
         shell: pwsh
         run: |
-          npm ci --no-audit --no-fund 2>&1 | Tee-Object -FilePath npm.log
-          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+          npm install --no-audit --no-fund 2>&1 | Tee-Object -FilePath npm.log
+          if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
       - name: Fail if anything was compiled from source
         shell: pwsh
         run: |
