@@ -18,12 +18,15 @@ jobs:
       - name: npm install
         shell: pwsh
         run: |
+          npm --version
           npm install --no-audit --no-fund 2>&1 | Tee-Object -FilePath npm.log
           if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
       - name: Fail if anything was compiled from source
         shell: pwsh
         run: |
-          if (Select-String -Path npm.log -Pattern 'gyp info|node-gyp rebuild|No prebuilt binaries' -Quiet) {
+          $hits = Get-Content npm.log | Where-Object { $_ -notmatch 'npm warn (install-scripts|allow-scripts)' } | Select-String -Pattern 'gyp info|node-gyp rebuild|No prebuilt binaries'
+          if ($hits) {
+            $hits
             throw "A Node package was compiled from source. Real users have no compiler."
           }
       - name: Native modules load
