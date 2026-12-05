@@ -111,6 +111,7 @@ tiktoken==0.14.0
 tokenizers==0.23.2
 torch==2.14.0+cpu; sys_platform == "linux"
 torch==2.14.0; sys_platform == "darwin"
+torch==2.14.0+cpu; sys_platform == "win32"
 tqdm==4.70.1
 transformers==5.17.0
 triton==3.8.0; sys_platform == "linux"
@@ -118,6 +119,7 @@ truststore==0.10.4
 typer==0.27.2
 typing-inspection==0.4.4
 typing_extensions==4.16.0
+tzdata==2026.6; sys_platform == "win32"
 urllib3==2.8.0
 uvicorn==0.53.0
 uvloop==0.22.1; sys_platform != "win32"
