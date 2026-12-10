@@ -259,6 +259,12 @@ app.post('/telegram/:companion', express.json(), (req, res) => {
   return handleTelegramUpdate(name, req, res);
 });
 
+// noindex_header_v1 — tell search engines to never list any page from this instance
+app.use((req, res, next) => {
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  next();
+});
+
 setupAuth(app);
 
 // Mutable runtime files (settings, companions, chat history, uploads, …) live here — keeps the repo root readable.
