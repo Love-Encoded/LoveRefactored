@@ -165,6 +165,28 @@ function registerGroupRoutes(app, deps) {
     if (fromIndex >= total) {
       return res.status(400).json({ error: 'fromIndex out of range' });
     }
+    // truncate_log_v1: write every removed message to the permanent log BEFORE the delete.
+    // The logger further down reads the store after it has already been cut, so it can only write a count.
+    const doomed = getGroupHistory(groupId).slice(fromIndex);
+    const truncationId = `trunc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    doomed.forEach((rm, offset) => {
+      if (!rm) return;
+      try {
+        logChatEvent(groupId, 'message_rerolled', {
+          originalSender: rm.sender,
+          originalText: rm.text,
+          originalTimestamp: rm.timestamp,
+          originalMsgId: rm.msgId || null,
+          removedAtIndex: fromIndex + offset,
+          removedCount: doomed.length,
+          truncationId,
+          original: rm
+        }, true);
+      } catch (err) {
+        console.error(`❌ truncate_log_v1: could not log removed message ${fromIndex + offset} for group ${groupId}:`, err.message);
+      }
+    });
+    console.log(`🧾 truncate_log_v1: group ${groupId} — logged ${doomed.length} message(s) before removing them (${truncationId})`);
     if (!truncateChatMessagesFromIndex(key, fromIndex)) {
       return res.status(400).json({ error: 'Truncate failed' });
     }

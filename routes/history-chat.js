@@ -35,7 +35,10 @@ function registerHistoryChatRoutes(app, deps) {
     listChatLogSessions,
     listChatLogConversations,
     countFavoritedByConversation,
-    replaceLastTanevanAssistant
+    replaceLastTanevanAssistant,
+    insertChatMessagesAtIndex,
+    listChatTruncations,
+    loadChatTruncation
   } = deps;
 
   // === PERMANENT CHAT LOG ENDPOINTS ===
@@ -402,12 +405,105 @@ function registerHistoryChatRoutes(app, deps) {
     if (fromIndex >= total) {
       return res.status(400).json({ error: 'fromIndex out of range' });
     }
+    // truncate_guard_v1: removing more than one message needs the count the user saw and approved.
+    // A client that sends no count, or a different one, is out of date or out of sync — refuse and remove nothing.
+    const removing = total - fromIndex;
+    const confirmRemove = Number.parseInt(req.body?.confirmRemove, 10);
+    if (removing > 1 && confirmRemove !== removing) {
+      console.warn(`🛑 truncate_guard_v1: refused to remove ${removing} message(s) from ${name} (client confirmed ${Number.isFinite(confirmRemove) ? confirmRemove : 'nothing'})`);
+      return res.status(409).json({
+        error: `This would remove ${removing} messages, and that count was not confirmed. Nothing was removed. Reload the page and try again.`,
+        code: 'confirm_required',
+        removing
+      });
+    }
+    // truncate_log_v1: write every removed message to the permanent log BEFORE the delete.
+    // The logger further down reads the store after it has already been cut, so it can only write a count.
+    const doomed = getChatHistory(name).slice(fromIndex);
+    const truncationId = `trunc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    doomed.forEach((rm, offset) => {
+      if (!rm) return;
+      try {
+        logChatEvent(name, 'message_rerolled', {
+          originalSender: rm.sender,
+          originalText: rm.text,
+          originalTimestamp: rm.timestamp,
+          originalMsgId: rm.msgId || null,
+          removedAtIndex: fromIndex + offset,
+          removedCount: doomed.length,
+          truncationId,
+          original: rm
+        });
+      } catch (err) {
+        console.error(`❌ truncate_log_v1: could not log removed message ${fromIndex + offset} for ${name}:`, err.message);
+      }
+    });
+    console.log(`🧾 truncate_log_v1: ${name} — logged ${doomed.length} message(s) before removing them (${truncationId})`);
     if (!truncateChatMessagesFromIndex(key, fromIndex)) {
       return res.status(400).json({ error: 'Truncate failed' });
     }
     appendToChatLog(name, getChatHistory(name), false);
     broadcastHistoryUpdated(name, countChatMessages(key));
     res.json({ success: true, total: countChatMessages(key) });
+  });
+
+  // restore_v1: this chat's multi-message removals (rerolls from mid-history), newest first.
+  app.get('/api/history/:name/removed', (req, res) => {
+    if (req.userRole === 'guest') {
+      return res.status(403).json({ error: 'Not available in guest mode' });
+    }
+    try {
+      res.json({ removals: listChatTruncations(historyConversationKey(req.params.name)) });
+    } catch (err) {
+      console.error(`❌ restore_v1: could not list removals for ${req.params.name}:`, err.message);
+      res.status(500).json({ error: 'Could not list removed messages' });
+    }
+  });
+
+  // restore_v1: put one removal's messages back where they were. Restore never deletes —
+  // whatever was written after the removal stays, right after the restored block.
+  app.post('/api/history/:name/restore', (req, res) => {
+    if (req.userRole === 'guest') {
+      return res.status(403).json({ error: 'Not available in guest mode' });
+    }
+    const name = req.params.name;
+    const key = historyConversationKey(name);
+    const truncationId = typeof req.body?.truncationId === 'string' ? req.body.truncationId : '';
+    try {
+      const entry = listChatTruncations(key, undefined, 100).find(t => t.truncationId === truncationId);
+      if (!entry) {
+        return res.status(404).json({ error: 'That removal is not on record for this chat.' });
+      }
+      if (entry.restored) {
+        return res.status(409).json({ error: 'Those messages were already restored.' });
+      }
+      const removed = loadChatTruncation(key, truncationId);
+      const current = getChatHistory(name);
+      const liveIds = new Set(current.map(m => m && m.msgId).filter(Boolean));
+      const toInsert = removed.map(r => r.message).filter(m => m && !(m.msgId && liveIds.has(m.msgId)));
+      if (toInsert.length === 0) {
+        return res.status(409).json({ error: 'Those messages are already in this chat.' });
+      }
+      const wanted = Number.isInteger(removed[0].index) ? removed[0].index : current.length;
+      const atIndex = Math.max(0, Math.min(wanted, current.length));
+      insertChatMessagesAtIndex(key, atIndex, toInsert);
+      const total = countChatMessages(key);
+      logChatEvent(name, 'messages_restored', {
+        truncationId,
+        restoredCount: toInsert.length,
+        atIndex,
+        alreadyPresent: removed.length - toInsert.length
+      });
+      // The restored messages are already in the permanent log as their original rows. Move the
+      // log's counter to the new length so the tail of the chat is not written again as new messages.
+      setChatLogHighWater(getChatLogKey(name), total);
+      broadcastHistoryUpdated(name, total);
+      console.log(`♻️ restore_v1: ${name} — restored ${toInsert.length} message(s) at index ${atIndex} (${truncationId})`);
+      res.json({ success: true, restored: toInsert.length, atIndex, total });
+    } catch (err) {
+      console.error(`❌ restore_v1: restore failed for ${name}:`, err.message);
+      res.status(500).json({ error: 'Restore failed — nothing was changed.' });
+    }
   });
 
   app.put('/api/history/:name', (req, res) => {

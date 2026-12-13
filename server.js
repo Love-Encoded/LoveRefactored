@@ -3155,6 +3155,8 @@ const {
   searchChatLog,
   listChatLogSessions,
   listChatLogConversations,
+  listChatTruncations,
+  loadChatTruncation,
   deleteConversationData,
   countFavoritedByConversation,
   OWNER_GUEST_SESSION
@@ -3568,7 +3570,10 @@ require('./routes/history-chat')(app, {
   listChatLogSessions,
   listChatLogConversations,
   countFavoritedByConversation,
-  replaceLastTanevanAssistant
+  replaceLastTanevanAssistant,
+  insertChatMessagesAtIndex,
+  listChatTruncations,
+  loadChatTruncation
 });
 
 function getCompanion(name) {
@@ -6875,7 +6880,8 @@ app.post('/chat', async (req, res) => {
 
     // Buffer the AI response to Tanevan (clean, without react tag)
     const replyTimestamp = new Date().toISOString();
-    if (req.body.isReroll === true) await replaceLastTanevanAssistant(companion, reply, replyTimestamp);   /* reroll_sync_v1: finish before the response, so a version flip can't be overwritten by this write landing late */
+    /* tanevan_reroll_older_v1: a reroll of an OLDER reply must not overwrite the newest line in Tanevan's buffer — it gets appended instead */
+    if (req.body.isReroll === true && req.body.rerollOlder !== true) await replaceLastTanevanAssistant(companion, reply, replyTimestamp);   /* reroll_sync_v1: finish before the response, so a version flip can't be overwritten by this write landing late */
     else bufferToTanevan('assistant', reply, settings, companion, replyTimestamp);
 
   if (req.userRole === 'guest') pushGuestFeed({ companion, username: req.session.username, text: reply, sender: 'companion' });

@@ -4186,6 +4186,7 @@ html.kiosk #kiosk-eye.on{background:var(--live);opacity:1;box-shadow:0 0 10px va
 <div id="menu" class="hidden">
   <button data-m="info"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="5.6"/><path d="M8 7.2v3.6M8 5.2v.6"/></svg>Companion info</button>
   <button data-m="export"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 2.6v7M5.4 7l2.6 2.6L10.6 7M3 11.4v1.4h10v-1.4"/></svg>Export chat</button>
+  <button data-m="restore"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 8a5 5 0 1 0 1.6-3.7M3 3.4v2.8h2.8"/></svg>Restore removed messages</button>
   <button data-m="dedupe" class="grp-only"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="2.5" width="8" height="8" rx="1.5"/><path d="M5.5 13.5h8v-8"/></svg>Remove duplicate replies</button>
   <div class="mrule"><span class="lbl">Diagnostics</span></div>
   <button data-m="debug"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M9 1.8 4.4 8.6h3.2L7 14.2l4.6-6.8H8.4z"/></svg>Debug log<span class="k">D</span></button>
@@ -11336,6 +11337,7 @@ menu.addEventListener('click',function(e){
   else if(m==='info'){ if(g) G.openGroupSettings(); else G.stage('card'); }
   else if(m==='logout') G.logout();
   else if(m==='dedupe'){ if(g) dedupeGroup(g); }
+  else if(m==='restore'){ if(g) G.toast('Group rerolls replace one reply at a time, so there is nothing to restore here.',{kind:'info'}); else if(c) restoreRemoved(c); }
   else if(m==='export'){ if(g) window.open('/api/groups/'+encodeURIComponent(g.id)+'/export','_blank'); else if(c) window.open('/api/companions/'+encodeURIComponent(c.name)+'/export','_blank'); }
   else if(m==='clear'){
     if(g){
@@ -11348,6 +11350,34 @@ menu.addEventListener('click',function(e){
   }
   else G.openDlg('soon');
 });
+/* restore_v1: this chat's multi-message removals — pick one and put it back */
+function restoreRemoved(c){
+  var E=function(s){ var d=document.createElement('div'); d.textContent=String(s==null?'':s); return d.innerHTML; };
+  var url='/api/history/'+encodeURIComponent(c.name);
+  G.jget(url+'/removed').then(function(r){
+    var list=(r&&r.removals)||[];
+    if(!list.length){ G.modal({title:'Nothing to restore',body:'No reroll has removed more than one message from this chat since restore was added. A reroll of the newest reply keeps its earlier versions on the reply itself.'}); return; }
+    var html='Each of these is a reroll that removed more than one message. Restoring puts them back where they were. Nothing is deleted — the reply that reroll wrote stays, right after them.'+
+      list.map(function(t){
+        var d=new Date(t.removedAt); var w=isNaN(d)?'':d.toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+        var n=t.logged||t.removedCount||0;
+        var first=String(t.firstText||''); first=first.indexOf('__IMAGE__')===0?'(image)':first.slice(0,90)+(first.length>90?'…':'');
+        return '<span style="display:flex;align-items:center;gap:10px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">'+
+          '<span style="flex:1;min-width:0"><b>'+E(n+' message'+(n===1?'':'s'))+'</b>'+(w?' · '+E(w):'')+'<br><span style="color:var(--ink-3)">'+E(first)+'</span></span>'+
+          (t.restored?'<span style="color:var(--ink-3)">Restored</span>':'<button class="btn primary tiny" data-tr="'+E(t.truncationId)+'">Restore</button>')+'</span>';
+      }).join('');
+    var close=G.modal({title:'Restore removed messages',html:html,actions:[{label:'Close'}]});
+    Array.prototype.forEach.call(document.querySelectorAll('#lrmodal [data-tr]'),function(b){
+      b.addEventListener('click',function(){
+        b.disabled=true;
+        G.jsend('POST',url+'/restore',{truncationId:b.dataset.tr}).then(function(res){
+          var n=(res&&res.restored)||0;
+          close(); G.ok('Restored '+n+' message'+(n===1?'':'s')+'.'); if(G.loadThread) G.loadThread();
+        }).catch(function(err){ b.disabled=false; G.fail('Could not restore',err); });
+      });
+    });
+  }).catch(function(err){ G.fail('Could not load removed messages',err); });
+}
 function clearChat(c,skip){ G.clearChat(c,skip); }
 function dedupeGroup(g){
   G.jsend('POST','/api/groups/'+encodeURIComponent(g.id)+'/history/dedupe',{dryRun:true}).then(function(r){
@@ -12998,6 +13028,17 @@ function reroll(group,i,note){
   var name=c.name, list=G.threads()[name]||[]; var m=list[i]; if(!m||m.sender==='user') return;
   var lastUser=-1; for(var k=i;k>=0;k--){ if(list[k].sender==='user'){ lastUser=k; break; } }
   if(lastUser<0){ G.toast('Nothing to reroll from — no message of yours before this one.',{kind:'warn'}); return; }
+  /* reroll_confirm_v1: rerolling an older reply drops everything after it — count it and ask first */
+  var after=list.length-1-i;
+  if(after>0 && reroll._confirmed!==m){
+    ask({title:'Reroll from here?',body:'This isn\'t the latest message. Rerolling it removes this reply and the '+after+' message'+(after===1?'':'s')+' after it from the active chat — '+(after+1)+' in all. The permanent log keeps them.',yes:'Remove '+(after+1)+' and reroll',danger:true}).then(function(ok){
+      if(!ok) return;
+      var cur=G.threads()[name]||[];
+      if(cur[i]!==m||cur.length-1-i!==after){ G.toast('The chat changed while that was open — nothing was removed. Try again.',{kind:'warn'}); return; }
+      reroll._confirmed=m; try{ reroll(group,i,note); } finally{ reroll._confirmed=null; }
+    });
+    return;
+  }
   var rejected=String(m.text||'').indexOf('__IMAGE__')===0?'':String(m.text||'');
   /* reroll_alts_v1: hand the existing versions to postChat so the new reply joins them */
   var prevAlts=(Array.isArray(m.alts)&&m.alts.length?m.alts.slice():[]);
@@ -13005,12 +13046,12 @@ function reroll(group,i,note){
   G._pendingAlts={name:name, alts:prevAlts};
   /* hold the thread: the truncate fires a live-sync "history updated" that would otherwise reload it under us */
   G.setSending(true);
-  G.jsend('POST','/api/history/'+enc(name)+'/truncate',{fromIndex:G.absIndex(name,i)}).then(function(){
+  G.jsend('POST','/api/history/'+enc(name)+'/truncate',{fromIndex:G.absIndex(name,i), confirmRemove:list.length-i}).then(function(){
     list.splice(i); if(list.total!=null) list.total=(list.start||0)+list.length;
     G.drawChat(); G.sysline('Trying that again…');
     var u=list[lastUser]; var reqId='v3'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);
     var ah=G.anchoredHistory(name,list,c&&c.card);
-    var body={message:u.text, companion:name, history:ah.history, historyAnchor:ah.anchor, isReroll:true, rejectedDraft:rejected, rerollNote:note||'', requestId:reqId};
+    var body={message:u.text, companion:name, history:ah.history, historyAnchor:ah.anchor, isReroll:true, rerollOlder:after>0, rejectedDraft:rejected, rerollNote:note||'', requestId:reqId};
     if(Array.isArray(u.attachments)&&u.attachments.length) body.attachments=u.attachments;
     G.postChat(name, body, reqId);
   }).catch(function(e){ G._pendingAlts=null; G.setSending(false); G.fail('Could not reroll — try again',e); });

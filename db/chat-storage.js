@@ -507,6 +507,78 @@ function searchChatLog(query, { conversationKey = null, guestSession = OWNER_GUE
   return { results: rows, total: rows.length, query: raw };
 }
 
+/* restore_v1: multi-message removals on record for one conversation, newest first.
+   Reads the message_rerolled rows that truncate_log_v1 writes (each carries a truncationId). */
+function listChatTruncations(conversationKey, guestSession = OWNER_GUEST_SESSION, limit = 20) {
+  const gs = normalizeGuestSession(guestSession);
+  const db = getChatDb();
+  const rows = db.prepare(
+    `SELECT timestamp, detail_json FROM chat_log
+     WHERE conversation_key = ? AND guest_session = ? AND event_type = 'message_rerolled'
+       AND detail_json LIKE '%"truncationId"%'
+     ORDER BY id ASC`
+  ).all(conversationKey, gs);
+  const restoredRows = db.prepare(
+    `SELECT detail_json FROM chat_log
+     WHERE conversation_key = ? AND guest_session = ? AND event_type = 'messages_restored'`
+  ).all(conversationKey, gs);
+  const restored = new Set();
+  for (const row of restoredRows) {
+    try {
+      const d = JSON.parse(row.detail_json || '{}');
+      if (d && d.truncationId) restored.add(d.truncationId);
+    } catch { /* skip a corrupt row */ }
+  }
+  const byId = new Map();
+  for (const row of rows) {
+    let d;
+    try { d = JSON.parse(row.detail_json || '{}'); } catch { continue; }
+    if (!d || !d.truncationId) continue;
+    let t = byId.get(d.truncationId);
+    if (!t) {
+      t = {
+        truncationId: d.truncationId,
+        removedAt: row.timestamp,
+        removedCount: Number(d.removedCount) || 0,
+        fromIndex: Number.isInteger(d.removedAtIndex) ? d.removedAtIndex : null,
+        firstSender: d.originalSender || 'unknown',
+        firstText: String(d.originalText || '').slice(0, 200),
+        logged: 0,
+        restored: restored.has(d.truncationId)
+      };
+      byId.set(d.truncationId, t);
+    }
+    t.logged++;
+  }
+  const cap = Math.max(1, Math.min(Number(limit) || 20, 100));
+  return Array.from(byId.values()).filter(t => t.removedCount > 1).reverse().slice(0, cap);
+}
+
+/* restore_v1: the removed messages of one truncation, in their original order, as full message objects. */
+function loadChatTruncation(conversationKey, truncationId, guestSession = OWNER_GUEST_SESSION) {
+  const gs = normalizeGuestSession(guestSession);
+  const id = String(truncationId || '');
+  if (!/^trunc_[a-z0-9]+_[a-z0-9]+$/i.test(id)) return [];
+  const rows = getChatDb().prepare(
+    `SELECT detail_json FROM chat_log
+     WHERE conversation_key = ? AND guest_session = ? AND event_type = 'message_rerolled'
+       AND detail_json LIKE ?
+     ORDER BY id ASC`
+  ).all(conversationKey, gs, `%"truncationId":"${id}"%`);
+  const out = [];
+  for (const row of rows) {
+    let d;
+    try { d = JSON.parse(row.detail_json || '{}'); } catch { continue; }
+    if (!d || d.truncationId !== id) continue;
+    const message = (d.original && typeof d.original === 'object')
+      ? { ...d.original }
+      : { sender: d.originalSender || 'unknown', text: d.originalText || '', timestamp: d.originalTimestamp };
+    if (!message.msgId && d.originalMsgId) message.msgId = d.originalMsgId;
+    out.push({ index: Number.isInteger(d.removedAtIndex) ? d.removedAtIndex : null, message });
+  }
+  return out;
+}
+
 function listChatLogConversations(guestSession = OWNER_GUEST_SESSION) {
   const gs = normalizeGuestSession(guestSession);
   return getChatDb().prepare(
@@ -568,6 +640,8 @@ module.exports = {
   searchChatLog,
   listChatLogSessions,
   listChatLogConversations,
+  listChatTruncations,
+  loadChatTruncation,
   deleteConversationData,
   countFavoritedByConversation
 };
