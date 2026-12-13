@@ -259,6 +259,12 @@ app.post('/telegram/:companion', express.json(), (req, res) => {
   return handleTelegramUpdate(name, req, res);
 });
 
+// noindex_header_v1 — tell search engines to never list any page from this instance
+app.use((req, res, next) => {
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  next();
+});
+
 setupAuth(app);
 
 // Mutable runtime files (settings, companions, chat history, uploads, …) live here — keeps the repo root readable.
@@ -1193,7 +1199,7 @@ function mergeSettingsPayload(current, incoming) {
       out[key] = { ...(current[key] || {}), ...incoming[key] };
     }
   };
-  ['lmstudio', 'openai', 'anthropic', 'openrouter', 'custom', 'memory', 'comfyui', 'fal', 'elevenlabs', 'whisper', 'anam', 'brave', 'gemini', 'weather', 'spotify', 'dalle', 'replicate', 'customImage', 'klipy', 'voiceMemo', 'voiceCall', 'visionImageProcessing', 'imageUnderstanding', 'proactiveDecision', 'proactiveGeneration', 'imagePromptWriter', 'chatBackup', 'telegram', 'v3'].forEach(mergeNested);
+  ['lmstudio', 'openai', 'anthropic', 'openrouter', 'custom', 'memory', 'comfyui', 'fal', 'elevenlabs', 'whisper', 'anam', 'brave', 'gemini', 'weather', 'spotify', 'dalle', 'replicate', 'customImage', 'klipy', 'voiceMemo', 'voiceCall', 'visionImageProcessing', 'imageUnderstanding', 'proactiveDecision', 'proactiveGeneration', 'imagePromptWriter', 'chatBackup', 'telegram', 'v3', 'favoriteModels'].forEach(mergeNested); // favorites_merge_v1: favouriting one provider no longer wipes the others
   if (incoming.v3 && typeof incoming.v3 === 'object' && !Array.isArray(incoming.v3)) {
     out.v3 = out.v3 || {};
     ['hues', 'galaxyBy', 'galaxy', 'ui'].forEach((sub) => {
@@ -6407,7 +6413,7 @@ app.post('/chat', async (req, res) => {
         headers = { 'Content-Type': 'application/json' };
       }
 
-      const sendSampling = shouldSendSamplingParams(settings);
+      const sendSampling = shouldSendSamplingParams(companionSettings); // model_profiles_v1: was global settings
       const body = {
         messages: [
           { role: 'system', content: systemPromptForOpenAI },
@@ -7098,8 +7104,161 @@ function getCompanionSettings(companionName, globalSettings) {
   if (card.presencePenalty != null) {
     override.presencePenalty = card.presencePenalty;
   }
+  return applyModelProfile(override, globalSettings); // model_profiles_v1: the model's profile wins over card + globals
+}
+
+// ── model_profiles_v1 (29 Oct 2026): sampling belongs to the MODEL ─────────────────────────
+// settings.json `modelProfiles` is keyed by model slug. When a companion resolves to a model that
+// has a profile, the profile's sampling fields overlay whatever the card/globals said. No profile →
+// unchanged behaviour. There are no built-in profiles (model_favorites_v1, 22 Nov 2026): the list
+// stays empty until an install adds its own `modelProfiles` to settings.json.
+const DEFAULT_MODEL_PROFILES = {
+};
+const MODEL_PROFILE_SAMPLING_KEYS = ['sendSamplingParams', 'temperature', 'topP', 'topK', 'minP', 'frequencyPenalty', 'presencePenalty', 'maxTokens'];
+function getModelProfiles(settings = getSettings()) {
+  const p = settings && settings.modelProfiles;
+  return (p && typeof p === 'object' && !Array.isArray(p) && Object.keys(p).length) ? p : DEFAULT_MODEL_PROFILES;
+}
+function applyModelProfile(override, globalSettings) {
+  try {
+    const prov = override && override.provider;
+    const model = String(((override || {})[prov] || {}).model || '').trim();
+    if (!model) return override;
+    const prof = getModelProfiles(globalSettings)[model];
+    if (!prof) return override;
+    for (const k of MODEL_PROFILE_SAMPLING_KEYS) {
+      if (prof[k] !== undefined && prof[k] !== null) override[k] = prof[k];
+    }
+    override.modelProfileKey = model;
+  } catch (e) {
+    console.error('🎚️ model profile overlay failed (using card/global sampling):', e && e.message);
+  }
   return override;
 }
+
+app.get('/api/model-profiles', (req, res) => { // model_profiles_v1
+  try {
+    const s = getSettings();
+    const prov = s.provider;
+    res.json({
+      profiles: getModelProfiles(s),
+      globalProvider: prov,
+      globalModel: String(((s || {})[prov] || {}).model || ''),
+      usingDefaults: !(s.modelProfiles && typeof s.modelProfiles === 'object' && Object.keys(s.modelProfiles).length),
+      master: getMasterModelList(s), // model_favorites_v1
+      own: getCompanionModelFavorites(String(req.query.companion || '')), // model_favorites_v1
+    });
+  } catch (e) { res.status(500).json({ error: String((e && e.message) || e) }); }
+});
+
+app.post('/api/companions/:name/model-profile', express.json(), (req, res) => { // model_profiles_v1
+  try {
+    const name = String(req.params.name || '').trim();
+    const key = String(((req.body || {}).key) || '').trim();
+    if (!name || !key) return res.status(400).json({ error: 'companion name and profile key are required' });
+    const card = getCompanion(name);
+    if (!companionCardExists(name)) return res.status(404).json({ error: `companion "${name}" not found` }); // model_favorites_v1: getCompanion returns a blank card for any name, so check the file
+    if (key === 'default') {
+      card.provider = 'default';
+      card.providerModel = '';
+    } else {
+      const prof = getModelProfiles()[key];
+      if (!prof) return res.status(400).json({ error: `no model profile for "${key}"` });
+      if (!prof.provider || prof.provider === 'default') return res.status(400).json({ error: `profile "${key}" has no provider` });
+      card.provider = prof.provider;
+      card.providerModel = key;
+    }
+    saveCompanion(name, card);
+    const eff = getCompanionSettings(name, getSettings());
+    const effModel = String(((eff || {})[eff.provider] || {}).model || '');
+    const sampling = eff.sendSamplingParams !== false;
+    console.log(`🎚️ model profile: ${name} → ${key} (effective ${eff.provider}/${effModel}, sampling ${sampling ? 'on' : 'off'}, temp ${eff.temperature})`);
+    res.json({ ok: true, provider: card.provider, providerModel: card.providerModel, effectiveProvider: eff.provider, effectiveModel: effModel, sendSamplingParams: sampling, temperature: eff.temperature });
+  } catch (e) {
+    console.error('🎚️ model profile flip failed:', e);
+    res.status(500).json({ error: String((e && e.message) || e) });
+  }
+});
+
+// ── model_favorites_v1 (22 Nov 2026): the model pill's menu fills itself from favourites ──
+// Master list = Settings → LLM favourites (settings.favoriteModels[provider]) plus any model profiles.
+// A companion can keep their own list on their card (card.modelFavorites); when that list is empty
+// the pill shows the master list. A favourite carries no sampling: unless the model also has a
+// profile, the companion keeps the sampling they already had.
+const MODEL_FAVORITE_PROVIDERS = ['anthropic', 'openai', 'openrouter', 'lmstudio', 'custom'];
+function companionCardExists(name) {
+  const safeName = String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '_');
+  return !!safeName && fs.existsSync(path.join(COMPANION_DIR, `${safeName}.json`));
+}
+function cleanModelFavorites(list, profiles) {
+  const seen = new Set();
+  const out = [];
+  for (const f of (Array.isArray(list) ? list : [])) {
+    const provider = String((f && f.provider) || '').trim();
+    const model = String((f && f.model) || '').trim().slice(0, 200);
+    if (!model || !MODEL_FAVORITE_PROVIDERS.includes(provider)) continue;
+    const id = provider + '|' + model;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const prof = (profiles && profiles[model]) || null;
+    const label = String((f && f.label) || '').trim().slice(0, 40) || (prof && prof.label) || model.split('/').pop();
+    out.push({ provider, model, label, noSampling: !!(prof && prof.sendSamplingParams === false) });
+  }
+  return out;
+}
+function getMasterModelList(settings = getSettings()) {
+  const profiles = getModelProfiles(settings);
+  const favs = (settings && settings.favoriteModels) || {};
+  const raw = [];
+  for (const provider of MODEL_FAVORITE_PROVIDERS) {
+    for (const model of (Array.isArray(favs[provider]) ? favs[provider] : [])) raw.push({ provider, model });
+  }
+  for (const key of Object.keys(profiles)) raw.push({ provider: (profiles[key] || {}).provider, model: key });
+  return cleanModelFavorites(raw, profiles);
+}
+function getCompanionModelFavorites(name) {
+  if (!companionCardExists(name)) return [];
+  return cleanModelFavorites(getCompanion(name).modelFavorites, getModelProfiles());
+}
+
+app.post('/api/companions/:name/model-favorites', express.json(), (req, res) => { // model_favorites_v1
+  try {
+    const name = String(req.params.name || '').trim();
+    const body = req.body || {};
+    const action = String(body.action || '').trim();
+    const provider = String(body.provider || '').trim();
+    const model = String(body.model || '').trim().slice(0, 200);
+    if (!companionCardExists(name)) return res.status(404).json({ error: `companion "${name}" not found` });
+    if (!['add', 'remove', 'use'].includes(action)) return res.status(400).json({ error: 'action must be add, remove or use' });
+    if (!model || !MODEL_FAVORITE_PROVIDERS.includes(provider)) return res.status(400).json({ error: 'a provider and a model are required' });
+    const card = getCompanion(name);
+    const stored = (Array.isArray(card.modelFavorites) ? card.modelFavorites : []).filter(f => f && f.model && MODEL_FAVORITE_PROVIDERS.includes(f.provider));
+    const same = f => f.provider === provider && f.model === model;
+    if (action === 'add' && !stored.some(same)) {
+      const label = String(body.label || '').trim().slice(0, 40);
+      stored.push(label ? { provider, model, label } : { provider, model });
+    }
+    if (action === 'remove') {
+      const i = stored.findIndex(same);
+      if (i > -1) stored.splice(i, 1);
+    }
+    if (action !== 'use') card.modelFavorites = stored;
+    const flip = action === 'use' || (action === 'add' && body.use === true);
+    if (flip) {
+      card.provider = provider;
+      card.providerModel = model;
+    }
+    saveCompanion(name, card);
+    const eff = getCompanionSettings(name, getSettings());
+    const effModel = String(((eff || {})[eff.provider] || {}).model || '');
+    const sampling = eff.sendSamplingParams !== false;
+    if (flip) console.log(`🎚️ model favourite: ${name} → ${provider}/${model} (effective ${eff.provider}/${effModel}, sampling ${sampling ? 'on' : 'off'}, temp ${eff.temperature})`);
+    res.json({ ok: true, own: cleanModelFavorites(card.modelFavorites, getModelProfiles()), provider: card.provider, providerModel: card.providerModel, effectiveProvider: eff.provider, effectiveModel: effModel, sendSamplingParams: sampling, temperature: eff.temperature });
+  } catch (e) {
+    console.error('🎚️ model favourite change failed:', e);
+    res.status(500).json({ error: String((e && e.message) || e) });
+  }
+});
 
 /** Default cheap promptwriter model per provider when imagePromptWriter.model is blank. */
 function defaultImagePromptWriterModel(provider) {

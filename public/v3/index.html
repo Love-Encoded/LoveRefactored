@@ -2453,6 +2453,7 @@ html.kiosk #kiosk-eye.on{background:var(--live);opacity:1;box-shadow:0 0 10px va
         <span class="lbl" id="topsub"></span>
         <button type="button" id="topform" hidden style="margin-left:8px;font:inherit;font-size:11px;line-height:1.4;color:var(--who);background:transparent;border:1px solid color-mix(in oklab,var(--who) 45%,transparent);border-radius:999px;padding:1px 8px;cursor:pointer;vertical-align:middle"></button>
       </span>
+      <button class="hidden" id="modelpill" title="Model profile" aria-haspopup="true" aria-expanded="false"></button><!-- model_pill_v1 -->
       <button class="tbtn" id="callbtn" title="Call">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4.2 3.5h3l1.3 3.2-1.8 1.4a10 10 0 0 0 4.2 4.2l1.4-1.8 3.2 1.3v3a1.2 1.2 0 0 1-1.3 1.2A13 13 0 0 1 3 4.8a1.2 1.2 0 0 1 1.2-1.3Z"/></svg>
       </button>
@@ -3208,11 +3209,11 @@ html.kiosk #kiosk-eye.on{background:var(--live);opacity:1;box-shadow:0 0 10px va
               <label for="t-model">Model <span class="inh set">override</span></label>
               <div class="modelrow">
                 <input class="inp" id="t-model" value="" placeholder="Inherit from Settings">
-                <button class="star" aria-pressed="true" title="Favourite this model string">
+                <button class="star" id="t-model-star" type="button" aria-pressed="false" title="Keep this model on their own list">
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M8 2.2 9.8 5.9l4 .6-2.9 2.8.7 4L8 11.4 4.4 13.3l.7-4L2.2 6.5l4-.6z"/></svg>
                 </button>
               </div>
-              <p class="hint">Starred strings appear at the top of every model picker in the app.</p>
+              <p class="hint">Star a model to keep it on this companion's own list in the model pill. With nothing starred, their pill shows the master list from Settings → LLM.</p>
             </div>
             <div class="field">
               <label for="t-key">API key override <span class="inh">optional</span></label>
@@ -12201,6 +12202,40 @@ function hydrateCardTech(c){
   });
 });
 document.addEventListener('lr:wear', function(e){ hydrateCardTech(e.detail); });
+/* model_favorites_v1: the star beside the card's Model box keeps that model on this companion's own list */
+function cardStarKey(){
+  var c=G.cur(); if(!c) return null;
+  var model=(($('#t-model')||{}).value||'').trim();
+  var prov=(($('#t-prov')||{}).value||'default');
+  if(prov==='default') prov=(S()&&S().provider)||'';
+  return {c:c, provider:prov, model:model};
+}
+function cardStarOn(k){
+  var favs=(k&&k.c.card&&Array.isArray(k.c.card.modelFavorites))?k.c.card.modelFavorites:[];
+  return !!(k&&k.model&&favs.some(function(f){ return f&&f.provider===k.provider&&f.model===k.model; }));
+}
+function paintCardStar(){
+  var b=$('#t-model-star'); if(!b) return;
+  b.setAttribute('aria-pressed',cardStarOn(cardStarKey())?'true':'false');
+}
+(function(){
+  var b=$('#t-model-star'); if(!b) return;
+  b.addEventListener('click',function(){
+    var k=cardStarKey(); if(!k) return;
+    if(!k.model){ G.warn('Type a model in the box first.'); return; }
+    if(!k.provider){ G.warn('Pick a provider first.'); return; }
+    var on=cardStarOn(k);
+    G.jsend('POST','/api/companions/'+encodeURIComponent(k.c.name)+'/model-favorites',{action:on?'remove':'add',provider:k.provider,model:k.model}).then(function(r){
+      if(!r||r.error) throw new Error((r&&r.error)||'empty reply');
+      k.c.card=k.c.card||{}; k.c.card.modelFavorites=r.own||[];
+      paintCardStar();
+      G.ok(on?'Taken off '+k.c.name+'\u2019s list.':'Kept on '+k.c.name+'\u2019s list.');
+    }).catch(function(e){ paintCardStar(); G.fail('Could not change the list',e); });
+  });
+  var tm=$('#t-model'); if(tm) tm.addEventListener('input',paintCardStar);
+  var tp=$('#t-prov'); if(tp) tp.addEventListener('change',paintCardStar);
+  document.addEventListener('lr:wear',function(){ setTimeout(paintCardStar,0); });
+})();
 
 /* ═══════════ BOOT ═══════════ */
 document.addEventListener('lr:ready', function(){
@@ -14984,6 +15019,236 @@ if(reset) reset.addEventListener('click',function(){
     LR.jsend('PUT','/api/quotes',{reset:true}).then(function(r){ apply(r); say('reset'); if(LR.ok) LR.ok('Quotes reset'); }).catch(function(x){ say('failed',true); if(LR.fail) LR.fail('Could not reset the quotes',x); });
   }},{label:'Keep mine'}]});
 });
+})();
+</script>
+<style>
+/* model_pill_v1 */
+#modelpill{font-family:var(--mono);font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;
+  padding:4px 9px;border-radius:var(--r-full);border:1px dashed var(--line-lit);color:var(--ink-3);
+  flex-shrink:0;margin-right:4px;transition:background .14s,color .14s,border-color .14s;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#modelpill:hover{background:var(--lamp-hi);color:var(--ink-2)}
+#modelpill.own{border-style:solid;color:var(--who);border-color:color-mix(in oklab,var(--who) 55%,transparent)}
+#modelpill.hidden{display:none}
+/* pill_phone_fit_v1 (LR only: there is no + menu here): on a phone the pill gives way so the name stays readable */
+@media (max-width:900px){
+  #top .top-id{min-width:76px}
+  #modelpill{flex-shrink:1;min-width:0;max-width:96px;letter-spacing:.06em;padding:4px 8px}
+}
+#mpmenu{position:fixed;z-index:160;min-width:240px;padding:6px;border-radius:var(--r-md);
+  background:var(--room);border:1px solid var(--line-lit);
+  box-shadow:0 18px 44px rgba(4,2,10,.6);display:flex;flex-direction:column;gap:1px}
+#mpmenu.hidden{display:none}
+#mpmenu button{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:var(--r-sm);
+  font-size:13px;color:var(--ink-2);transition:background .12s,color .12s;text-align:left}
+#mpmenu button:hover{background:var(--lamp-hi);color:var(--ink)}
+#mpmenu button.on{color:var(--who)}
+#mpmenu button .k{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--ink-3);letter-spacing:.04em}
+#mpmenu .mrule{padding:8px 10px 4px;margin-top:3px;border-top:1px solid var(--line)}
+#mpmenu .mrule:first-child{border-top:none;margin-top:0}
+/* model_favorites_v1 */
+#mpmenu{max-width:340px}
+#mpmenu .mrow{display:flex;align-items:stretch;gap:2px}
+#mpmenu .mrow>button:first-child{flex:1;min-width:0}
+#mpmenu .mrow .mx{flex:0 0 auto;padding:8px 9px;color:var(--ink-3);font-size:13px}
+#mpmenu .mrow .mx:hover{color:var(--ink)}
+#mpmenu .mnote{padding:2px 10px 6px;font-size:11px;color:var(--ink-3);line-height:1.4}
+#mpmenu .madd{display:flex;flex-direction:column;gap:6px;padding:4px 10px 8px}
+#mpmenu .madd select,#mpmenu .madd input{background:var(--void);border:1px solid var(--line-lit);border-radius:var(--r-sm);color:var(--ink);font-size:12px;padding:6px 8px;width:100%}
+#mpmenu .madd button{justify-content:center;border:1px solid var(--line-lit)}
+</style>
+<script>
+/* ══════════ MODEL PILL — per-companion model profile flip (model_pill_v1, 29 Oct 2026) ══════════
+   Shows which model profile the current companion speaks through; tap to flip them to another.
+   Profiles come from the server (settings.json modelProfiles, or its built-in defaults); the flip
+   writes provider + providerModel onto the companion's card, and the server's resolver applies the
+   model's sampling profile. Dotted pill = following the global setting; solid = own card. */
+(function(){
+"use strict";
+var G=window.__LR; if(!G||!G.jget||!G.jsend||!G.quiet||!G.cur) return;
+var $=function(s,r){return (r||document).querySelector(s);};
+function esc(s){var d=document.createElement('div');d.textContent=String(s==null?'':s);return d.innerHTML;}
+var pill=$('#modelpill'); if(!pill) return;
+var menu=document.createElement('div'); menu.id='mpmenu'; menu.className='hidden'; document.body.appendChild(menu);
+var P={profiles:{},globalProvider:'',globalModel:''};
+var busy=false;
+
+function load(){
+  var lc=G.cur(); /* model_favorites_v1: ask for this companion's own list too */
+  return G.quiet(G.jget('/api/model-profiles'+(lc&&lc.name?'?companion='+encodeURIComponent(lc.name):'')),null).then(function(r){
+    if(r&&r.profiles){ P=r; }
+    paint();
+  });
+}
+/* model_sync_v1: the pill, the card's Model box and the server agree on which model this companion is on */
+function showOnCard(c){
+  var card=(c&&c.card)||{}, tp=$('#t-prov'), tm=$('#t-model'), was=window.HYDRATING;
+  window.HYDRATING=true;
+  try{
+    if(tp){ tp.value=card.provider||'default'; tp.dispatchEvent(new Event('change',{bubbles:true})); }
+    if(tm){ tm.value=card.providerModel||''; tm.dispatchEvent(new Event('input',{bubbles:true})); }
+  } finally { window.HYDRATING=was; }
+}
+function syncCard(){
+  var c=G.cur(); if(!c||!c.name) return Promise.resolve();
+  var name=c.name;
+  return G.quiet(G.jget('/api/companions/'+encodeURIComponent(name)),null).then(function(card){
+    var n=G.cur(); if(!card||!n||n.name!==name) return;
+    n.card=n.card||{};
+    var changed=(n.card.provider||'')!==(card.provider||'')||(n.card.providerModel||'')!==(card.providerModel||'');
+    n.card.provider=card.provider||''; n.card.providerModel=card.providerModel||'';
+    n.card.modelFavorites=Array.isArray(card.modelFavorites)?card.modelFavorites:[];
+    if(changed) showOnCard(n);
+    paint();
+  });
+}
+function effective(c){
+  var card=(c&&c.card)||{};
+  var own=!!(card.provider&&card.provider!=='default');
+  var model=card.providerModel||(own?'':P.globalModel);
+  return {own:own,model:model};
+}
+function label(model){
+  var lf=(P.own||[]).concat(P.master||[]).filter(function(x){ return x.model===model; })[0]; /* model_favorites_v1 */
+  if(lf&&lf.label) return lf.label;
+  var p=P.profiles[model];
+  if(p&&p.label) return p.label;
+  if(!model) return '—';
+  return model.split('/').pop();
+}
+function paint(){
+  var c=G.cur();
+  var chat=$('#v-chat');
+  var chatOn=!!(chat&&chat.classList.contains('on'));
+  if(!c||!chatOn){ pill.classList.add('hidden'); return; }
+  var e=effective(c);
+  pill.textContent=label(e.model);
+  pill.title=(e.model?('Model: '+e.model):'Model: (none set)')+(e.own?' — set on '+c.name+"'s card":' — following the global setting')+'. Tap to change.';
+  pill.classList.toggle('own',e.own);
+  pill.classList.remove('hidden');
+}
+function closeMenu(){ menu.classList.add('hidden'); pill.setAttribute('aria-expanded','false'); }
+function openMenu(){
+  var c=G.cur(); if(!c) return;
+  var e=effective(c);
+  var h='<div class="mrule"><span class="lbl">'+esc(c.name)+' speaks through</span></div>';
+  /* model_favorites_v1: the companion's own favourites if they have any, otherwise the master list */
+  var own=(P.own||[]); /* model_list_both_v1: their own list on top, the rest of the master list underneath */
+  var rest=(P.master||[]).filter(function(m){ return !own.some(function(o){ return o.provider===m.provider&&o.model===m.model; }); });
+  var list=own.concat(rest);
+  var card=c.card||{};
+  if(!list.length) h+='<div class="mnote">No models yet. Add one below, or favourite some in Settings → LLM.</div>';
+  else h+='<div class="mnote">'+(own.length?'Their own list first, then your master list.':'Master list. Tap ☆ to keep one on '+esc(c.name)+'\u2019s own list.')+'</div>';
+  list.forEach(function(f,i){
+    if(own.length&&rest.length&&i===own.length) h+='<div class="mrule"><span class="lbl">Master list</span></div>';
+    var on=(e.model===f.model)&&(card.provider===f.provider||(!e.own&&P.globalProvider===f.provider));
+    h+='<div class="mrow"><button data-use data-p="'+mpAttr(f.provider)+'" data-m="'+mpAttr(f.model)+'" title="'+mpAttr(f.model)+'" class="'+(on?'on':'')+'"><b>'+esc(f.label)+'</b><span class="k">'+esc(f.provider)+(f.noSampling?' · no sampling':'')+'</span></button>'+
+      (i<own.length
+        ? '<button class="mx" data-rm data-p="'+mpAttr(f.provider)+'" data-m="'+mpAttr(f.model)+'" title="Take it off their list" aria-label="Remove">×</button>'
+        : '<button class="mx" data-keep data-p="'+mpAttr(f.provider)+'" data-m="'+mpAttr(f.model)+'" title="Keep on their own list" aria-label="Keep">☆</button>')+
+      '</div>';
+  });
+  h+='<div class="mrule"></div><button data-k="default" class="'+(!e.own?'on':'')+'">Follow the global setting<span class="k">'+esc(label(P.globalModel))+'</span></button>';
+  /* model_favorites_v1: add a model straight to this companion's list */
+  var defProv=(card.provider&&card.provider!=='default')?card.provider:(P.globalProvider||'openrouter');
+  h+='<div class="mrule"><span class="lbl">Add a model to '+esc(c.name)+'\u2019s list</span></div>'+
+    '<div class="madd"><select id="mp-prov" aria-label="Provider">'+['openrouter','anthropic','openai','lmstudio','custom'].map(function(p){ return '<option value="'+p+'"'+(p===defProv?' selected':'')+'>'+p+'</option>'; }).join('')+'</select>'+
+    '<input id="mp-model" list="mp-sugg" placeholder="model name, as the provider spells it" spellcheck="false" autocapitalize="off" aria-label="Model name">'+
+    '<datalist id="mp-sugg">'+(P.master||[]).map(function(f){ return '<option value="'+mpAttr(f.model)+'">'; }).join('')+'</datalist>'+
+    '<button id="mp-add" type="button">Add and switch</button></div>';
+  menu.innerHTML=h;
+  var r=pill.getBoundingClientRect();
+  menu.classList.remove('hidden');
+  var w=menu.offsetWidth;
+  menu.style.top=(r.bottom+8)+'px';
+  menu.style.left=Math.max(8,Math.min(r.left, window.innerWidth-w-8))+'px';
+  pill.setAttribute('aria-expanded','true');
+}
+pill.addEventListener('click',function(ev){
+  ev.stopPropagation();
+  if(!menu.classList.contains('hidden')){ closeMenu(); return; }
+  /* pill_instant_v1: open at once with what is already known, then quietly refresh the list in place */
+  var shown=!!(P.master||P.own);
+  if(shown) openMenu();
+  Promise.all([load(),syncCard()]).then(function(){ /* model_sync_v1 */
+    if(!shown){ openMenu(); return; }
+    if(menu.classList.contains('hidden')) return;
+    if(document.activeElement&&document.activeElement.id==='mp-model') return;
+    openMenu();
+  });
+});
+document.addEventListener('click',function(ev){
+  if(menu.classList.contains('hidden')) return;
+  if(ev.target.closest('#mpmenu')||ev.target.closest('#modelpill')) return;
+  closeMenu();
+});
+document.addEventListener('keydown',function(ev){ if(ev.key==='Escape') closeMenu(); });
+menu.addEventListener('click',function(ev){
+  var b=ev.target.closest('[data-k]'); if(!b||busy) return;
+  var k=b.dataset.k; var c=G.cur(); closeMenu(); if(!c) return;
+  busy=true; pill.style.opacity='.5';
+  G.jsend('POST','/api/companions/'+encodeURIComponent(c.name)+'/model-profile',{key:k}).then(function(r){
+    if(!r||r.error) throw new Error((r&&r.error)||'empty reply');
+    c.card=c.card||{}; c.card.provider=r.provider; c.card.providerModel=r.providerModel; showOnCard(c); /* model_sync_v1 */
+    paint();
+    if(G.ok) G.ok(c.name+' → '+label(r.effectiveModel||'')+' · sampling '+(r.sendSamplingParams?'on':'off')+' · next turn');
+  }).catch(function(e){
+    var msg=(G.errMsg?G.errMsg(e):String(e&&e.message||e));
+    if(G.warn) G.warn('Model flip failed: '+msg); else alert('Model flip failed: '+msg);
+  }).then(function(){ busy=false; pill.style.opacity=''; });
+});
+/* model_favorites_v1: favourites in the menu — use one, keep one, drop one, add one */
+function mpAttr(s){ return esc(s).replace(/"/g,'&quot;'); }
+function favCall(c,body,after){
+  busy=true; pill.style.opacity='.5';
+  return G.jsend('POST','/api/companions/'+encodeURIComponent(c.name)+'/model-favorites',body).then(function(r){
+    if(!r||r.error) throw new Error((r&&r.error)||'empty reply');
+    P.own=r.own||[]; c.card=c.card||{}; c.card.modelFavorites=P.own;
+    c.card=c.card||{}; c.card.provider=r.provider; c.card.providerModel=r.providerModel; showOnCard(c); /* model_sync_v1 */
+    paint();
+    if(after) after(r);
+  }).catch(function(e){
+    var msg=(G.errMsg?G.errMsg(e):String(e&&e.message||e));
+    if(G.warn) G.warn('Model change failed: '+msg); else alert('Model change failed: '+msg);
+  }).then(function(){ busy=false; pill.style.opacity=''; });
+}
+menu.addEventListener('click',function(ev){
+  if(busy) return;
+  var t=ev.target.closest('[data-use],[data-rm],[data-keep],#mp-add'); if(!t) return;
+  var c=G.cur(); if(!c) return;
+  if(t.id==='mp-add'){
+    var prov=($('#mp-prov',menu)||{}).value||'';
+    var model=(($('#mp-model',menu)||{}).value||'').trim();
+    if(!model){ if(G.warn) G.warn('Type a model name first.'); return; }
+    closeMenu();
+    favCall(c,{action:'add',provider:prov,model:model,use:true},function(){ if(G.ok) G.ok(c.name+' → '+label(model)+' · saved to their list · next turn'); });
+    return;
+  }
+  var body={provider:t.dataset.p,model:t.dataset.m};
+  if(t.hasAttribute('data-use')){
+    closeMenu(); body.action='use';
+    favCall(c,body,function(r){ if(G.ok) G.ok(c.name+' → '+label(body.model)+' · sampling '+(r.sendSamplingParams?'on':'off')+' · next turn'); });
+  } else if(t.hasAttribute('data-rm')){
+    body.action='remove'; favCall(c,body,function(){ openMenu(); });
+  } else {
+    body.action='add'; favCall(c,body,function(){ openMenu(); });
+  }
+});
+menu.addEventListener('keydown',function(ev){
+  if(ev.key==='Enter'&&ev.target&&ev.target.id==='mp-model'){ ev.preventDefault(); var ab=$('#mp-add',menu); if(ab) ab.click(); }
+});
+document.addEventListener('lr:wear',function(){ paint(); syncCard(); }); /* model_sync_v1 */
+document.addEventListener('visibilitychange',function(){ if(!document.hidden) syncCard(); }); /* model_sync_v1: a tab that was left open catches up */
+(function(){ /* model_sync_v1: edits in the card's Model box show on the pill */
+  var tm=$('#t-model'), tp=$('#t-prov');
+  if(tm) tm.addEventListener('input',function(){ setTimeout(paint,30); });
+  if(tp) tp.addEventListener('change',function(){ setTimeout(paint,30); });
+})();
+document.addEventListener('lr:ready',function(){ load(); });
+document.addEventListener('lr:settings',function(){ load(); });
+/* the chat view toggles class "on" — repaint when it changes (hide pill on group/journal/gallery) */
+var vchat=$('#v-chat');
+if(vchat&&window.MutationObserver){ new MutationObserver(paint).observe(vchat,{attributes:true,attributeFilter:['class']}); }
+load();
 })();
 </script>
 </body>

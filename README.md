@@ -16,7 +16,7 @@ A local-first AI companion app: multi-character chat, long-term memory, voice an
 
 The stack is **Node.js + Express** for the app server, **vanilla HTML/CSS/JS** for the UI, **WebSocket** plus **Socket.IO** where needed, and **Python** for memory (**Tanevan**) and speech-to-text.
 
-**Current state:** Active development. The primary UI is **v3** at **`/`** (`public/v3/index.html`, served with **`Cache-Control: no-store`**). Aliases: `/v3`, `/v3/`, `/v3/index.html`. **Chat history** is fully on SQLite (`data/love.db`); legacy `data/chat_history/*.json` is read-only after `npm run migrate-chat`. HTTP APIs are partially modularized under **`routes/`**; core LLM routing, image/video generation, voice, and proactive messaging remain in **`server.js`**. Scene notes (**minis**) are written by Node (`lib/minis.js` → `data/recent/`). Rolling **life briefs** are written by Tanevan’s brief sidecar (`data/briefs/`). Memory runs from the embedded **`tanevan/`** service (canonical copy — see **`tanevan/README.md`**). Optional login-wall auth via gitignored **`auth.js`** (disabled when the file is absent).
+**Current state:** Active development. The primary UI is **v3** at **`/`** (`public/v3/index.html`, served with **`Cache-Control: no-store`**). Aliases: `/v3`, `/v3/`, `/v3/index.html`. **Chat history** is fully on SQLite (`data/love.db`); legacy `data/chat_history/*.json` is read-only after `npm run migrate-chat`. HTTP APIs are partially modularized under **`routes/`**; core LLM routing, image/video generation, voice, and proactive messaging remain in **`server.js`**. Scene notes (**minis**) are written by Node (`lib/minis.js` → `data/recent/`). Rolling **life briefs** are written by Tanevan’s brief sidecar (`data/briefs/`). Memory runs from the embedded **`tanevan/`** service (canonical copy — see **`tanevan/README.md`**). Optional login-wall auth via gitignored **`auth.js`** (disabled when the file is absent). Every HTTP response sets **`X-Robots-Tag: noindex, nofollow, noarchive`**, so search engines are told not to list, follow, or archive any page from this instance.
 
 ---
 
@@ -756,7 +756,7 @@ pm2 save
 pm2 startup        # prints one command — copy and run it so PM2 comes back after a reboot
 ```
 
-Check it: `curl -I http://127.0.0.1:3000` should return **`401 Unauthorized`** — that is the login wall working, not an error. Put a reverse proxy in front for HTTPS; a Caddyfile is two lines (no `http://` prefix, or Caddy will not fetch a certificate):
+Check it: `curl -I http://127.0.0.1:3000` should return **`401 Unauthorized`** — that is the login wall working, not an error. The same response includes **`X-Robots-Tag: noindex, nofollow, noarchive`**. That header is set on every route, before the login wall, so a public host is told not to be listed, followed, or archived. Put a reverse proxy in front for HTTPS; a Caddyfile is two lines (no `http://` prefix, or Caddy will not fetch a certificate):
 
 ```
 yourdomain.com {
