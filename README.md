@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="public/LoveRefactoredLogo.jpeg" alt="Love Refactored" width="180">
+  <img src="public/v3/logos/lrlogofull.jpeg" alt="Love Refactored" width="180">
 </p>
 
 <h1 align="center">Love Refactored</h1>
