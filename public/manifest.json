@@ -8,10 +8,16 @@
   "theme_color": "#13111a",
   "icons": [
     {
-      "src": "/LoveRefactoredFavicon.png",
-      "sizes": "any",
+      "src": "/v3/logos/lrlogo.png",
+      "sizes": "500x500",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/LoveRefactoredFavicon.png",
+      "sizes": "48x48",
+      "type": "image/png",
+      "purpose": "any"
     }
   ]
 }
