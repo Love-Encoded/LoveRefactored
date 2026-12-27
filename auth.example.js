@@ -336,7 +336,7 @@ function setupAuth(app) {
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>${PAGE_CSS}</style></head>
 <body><main class="door">
-  <div class="mark"><img src="/LoveRefactoredLogo.png" alt=""><span class="lbl">Love Refactored</span></div>
+  <div class="mark"><img src="/LoveRefactoredLogo.jpeg" alt=""><span class="lbl">Love Refactored</span></div>
   <h1>${title}</h1>
   <p class="intro">${intro}</p>
   ${form}
@@ -532,7 +532,7 @@ function setupAuth(app) {
     }
 
     // Public paths needed before login (PWA manifest + icons).
-    if (req.method === 'GET' && ['/manifest.json', '/LoveRefactoredFavicon.png', '/LoveRefactoredLogo.png'].includes(req.path)) {
+    if (req.method === 'GET' && ['/manifest.json', '/LoveRefactoredFavicon.png', '/LoveRefactoredLogo.jpeg', '/v3/logos/lrlogo.png'].includes(req.path)) {
       return next();
     }
 
